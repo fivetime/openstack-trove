@@ -198,3 +198,33 @@ class TemplateTest(trove_testtools.TestCase):
                  'mysql/config.template'
                  ]
             )
+
+
+class PostgresqlValidationRulesTest(trove_testtools.TestCase):
+    """The configuration parameters a PostgreSQL major version accepts."""
+
+    @staticmethod
+    def _names(*path):
+        import json
+        import os
+
+        import trove
+        name = os.path.join(os.path.dirname(trove.__file__), 'templates',
+                            'postgresql', *path)
+        with open(name) as f:
+            return {p['name'] for p in
+                    json.load(f)['configuration-parameters']}
+
+    def test_19_leaves_out_what_19_does_not_know(self):
+        common = self._names('validation-rules.json')
+        v19 = self._names('19', 'validation-rules.json')
+
+        # Only parameters taken away: PostgreSQL refuses to start with a
+        # parameter it does not know in its configuration file.
+        self.assertTrue(v19 < common)
+        self.assertEqual(
+            {'escape_string_warning', 'db_user_namespace',
+             'default_with_oids', 'force_parallel_mode',
+             'replacement_sort_tuples', 'sql_inheritance',
+             'vacuum_defer_cleanup_age', 'wal_keep_segments'},
+            common - v19)
