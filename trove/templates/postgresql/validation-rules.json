@@ -218,11 +218,6 @@
       "type": "string"
     },
     {
-      "name": "db_user_namespace",
-      "restart_required": false,
-      "type": "boolean"
-    },
-    {
       "name": "deadlock_timeout",
       "restart_required": false,
       "type": "string"
@@ -275,11 +270,6 @@
     },
     {
       "name": "default_transaction_read_only",
-      "restart_required": false,
-      "type": "boolean"
-    },
-    {
-      "name": "default_with_oids",
       "restart_required": false,
       "type": "boolean"
     },
@@ -369,11 +359,6 @@
       "restart_required": false,
       "min": 0,
       "type": "integer"
-    },
-    {
-      "name": "force_parallel_mode",
-      "restart_required": false,
-      "type": "boolean"
     },
     {
       "name": "from_collapse_limit",
@@ -707,12 +692,6 @@
       "type": "integer"
     },
     {
-      "name": "replacement_sort_tuples",
-      "restart_required": false,
-      "min": 0,
-      "type": "integer"
-    },
-    {
       "name": "restart_after_crash",
       "restart_required": false,
       "type": "boolean"
@@ -737,11 +716,6 @@
       "name": "shared_buffers",
       "restart_required": true,
       "type": "string"
-    },
-    {
-      "name": "sql_inheritance",
-      "restart_required": false,
-      "type": "boolean"
     },
     {
       "name": "standard_conforming_strings",
@@ -881,12 +855,6 @@
       "type": "integer"
     },
     {
-      "name": "vacuum_defer_cleanup_age",
-      "restart_required": false,
-      "min": 0,
-      "type": "integer"
-    },
-    {
       "name": "vacuum_freeze_min_age",
       "restart_required": false,
       "min": 0,
@@ -914,12 +882,6 @@
       "name": "wal_buffers",
       "restart_required": true,
       "min": -1,
-      "type": "integer"
-    },
-    {
-      "name": "wal_keep_segments",
-      "restart_required": true,
-      "min": 0,
       "type": "integer"
     },
     {

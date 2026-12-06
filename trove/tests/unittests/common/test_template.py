@@ -222,9 +222,12 @@ class PostgresqlValidationRulesTest(trove_testtools.TestCase):
         # Only parameters taken away: PostgreSQL refuses to start with a
         # parameter it does not know in its configuration file.
         self.assertTrue(v19 < common)
-        self.assertEqual(
-            {'escape_string_warning', 'db_user_namespace',
-             'default_with_oids', 'force_parallel_mode',
-             'replacement_sort_tuples', 'sql_inheritance',
-             'vacuum_defer_cleanup_age', 'wal_keep_segments'},
-            common - v19)
+        self.assertEqual({'escape_string_warning'}, common - v19)
+
+    def test_common_leaves_out_what_17_does_not_know(self):
+        # The common rules serve 17 and 18; these were gone by 17.
+        gone = {'db_user_namespace', 'default_with_oids',
+                'force_parallel_mode', 'replacement_sort_tuples',
+                'sql_inheritance', 'vacuum_defer_cleanup_age',
+                'wal_keep_segments'}
+        self.assertEqual(set(), gone & self._names('validation-rules.json'))
