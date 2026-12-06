@@ -112,8 +112,12 @@ class MariaDBApp(galera_service.GaleraAppMixin, mysql_service.BaseMySqlApp):
     }
     # # to regenerate the .my-healthcheck.cnf after restoring
     _extra_envs = {"MARIADB_AUTO_UPGRADE": 1}
-    # Set to True for io_uring feature
-    _previledged = True
+
+    @property
+    def _previledged(self):
+        # Off by default: Docker's default seccomp profile refuses
+        # io_uring and InnoDB falls back to libaio by itself.
+        return CONF.mariadb.docker_privileged
 
     def __init__(self, status, docker_client):
         super(MariaDBApp, self).__init__(status, docker_client)

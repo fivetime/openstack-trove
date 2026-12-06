@@ -1645,3 +1645,47 @@ class TestRecoveryRun(trove_testtools.TestCase):
         self.os.read_file.side_effect = Exception('no such file')
         self.assertIsNone(self.app._position())
         self.app.docker_client.containers.run.assert_not_called()
+
+
+@mock.patch.object(mysql_service.operating_system, 'ensure_directory')
+@mock.patch.object(mysql_service.cfg, 'get_configuration_property',
+                   return_value=[[3306]])
+@mock.patch.object(mysql_service.docker_util, 'start_container')
+class TestMariaDBContainer(trove_testtools.TestCase):
+    """The container MariaDB's server runs in."""
+
+    def setUp(self):
+        super(TestMariaDBContainer, self).setUp()
+        self.patch_datastore_manager('mariadb')
+        self.patch_conf_property('network_isolation', False)
+
+    def _start(self):
+        app = mariadb_service.MariaDBApp.__new__(mariadb_service.MariaDBApp)
+        app.docker_client = mock.Mock()
+        app.status = mock.Mock()
+        app.status.wait_for_status.return_value = True
+        app.is_cluster_member = mock.Mock(return_value=False)
+        app.get_auth_password = mock.Mock(return_value='pw')
+        app.save_password = mock.Mock()
+        with mock.patch.object(mariadb_service.MariaDBApp,
+                               'database_service_uid', '999'), \
+                mock.patch.object(mariadb_service.MariaDBApp,
+                                  'database_service_gid', '999'):
+            app.start_db(ds_version='11.4', command='--x')
+
+    def test_not_privileged_by_default(self, mock_start, *_):
+        self._start()
+
+        mock_start.assert_called_once()
+        # A privileged container would hand a compromised server every
+        # device of the guest; io_uring is refused by the default seccomp
+        # profile and InnoDB falls back to libaio.
+        self.assertIs(False, mock_start.call_args.kwargs['privileged'])
+
+    def test_privileged_when_configured(self, mock_start, *_):
+        self.patch_conf_property('docker_privileged', True,
+                                 section='mariadb')
+
+        self._start()
+
+        self.assertIs(True, mock_start.call_args.kwargs['privileged'])

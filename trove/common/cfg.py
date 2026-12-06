@@ -2349,6 +2349,16 @@ mariadb_opts = [
              'your-registry/your-repo/db-backup-mariadb:10.3 is used for '
              'mariadb datastore with version 10.3'
     ),
+    cfg.BoolOpt(
+        'docker_privileged', default=False,
+        help='Whether the database server runs in a privileged container. '
+             'Docker\'s default seccomp profile refuses io_uring, so an '
+             'unprivileged server falls back to libaio (Linux native '
+             'AIO). Enable this only when a MariaDB version needs '
+             'io_uring: a privileged container gives the server every '
+             'device of the guest and none of the seccomp, AppArmor and '
+             'capability limits of Docker.'
+    ),
 ]
 
 # RPC version groups
