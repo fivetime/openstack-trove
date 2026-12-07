@@ -87,6 +87,33 @@ def clusters(classes, default):
                 cluster.db_info.save_properties(kept)
             return cluster
 
+        @classmethod
+        def create_from_instance(cls, context, name, source, datastore,
+                                 datastore_version, instances,
+                                 extended_properties, locality,
+                                 image_id=None):
+            """A cluster made of an instance, of the topology asked for:
+            where the class of that topology adopts.
+            """
+            props = dict(extended_properties or {})
+            topology = props.pop(TOPOLOGY, None) or cls.DEFAULT
+            clazz = _pick(cls.TOPOLOGIES, topology)
+            if not getattr(clazz, 'ADOPTS', False):
+                raise exception.BadRequest(_(
+                    "A %(datastore)s cluster of the topology %(topology)s "
+                    "cannot be made of an instance.") % {
+                        'datastore': datastore.name, 'topology': topology})
+            if topology != cls.DEFAULT:
+                # Kept with the cluster's other properties before the
+                # task manager is asked (HomogeneousCluster does).
+                props[TOPOLOGY] = topology
+            return clazz.create_from_instance(
+                context, name, source, datastore, datastore_version,
+                instances, props, locality, image_id)
+
+    # Whether any topology adopts: the one asked for is looked at above.
+    TopologyCluster.ADOPTS = any(getattr(clazz, 'ADOPTS', False)
+                                 for clazz in classes.values())
     return TopologyCluster
 
 

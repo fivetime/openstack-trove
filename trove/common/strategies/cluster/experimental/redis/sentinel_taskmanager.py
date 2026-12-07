@@ -50,7 +50,8 @@ def cluster_passwords():
                          'sentinel_admin_password')}
 
 
-class RedisSentinelClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
+class RedisSentinelClusterTasks(common_taskmanager.ClusterAdoptionMixin,
+                                common_taskmanager.ClusterEntryTasksMixin,
                                 task_models.ClusterTasks):
 
     def create_cluster(self, context, cluster_id):
@@ -142,6 +143,11 @@ class RedisSentinelClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
         """The new members join as replicas of the primary, each with its
         sentinel; the sentinels agree by a majority of them all; root, if
         it is enabled, is enabled on them with the cluster's password.
+
+        A cluster being made of an instance (``_converting``): the
+        instance is installed as the primary first, once the others are
+        there, and the grow is the cluster's creation; should it fail,
+        the instance goes on by itself and the cluster goes.
         """
         LOG.debug("Begin grow_cluster (sentinel) for id: %s.", cluster_id)
 
@@ -153,24 +159,52 @@ class RedisSentinelClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
                                      but=new_instance_ids)
             new = [Instance.load(context, instance_id)
                    for instance_id in new_instance_ids]
-            primary = self._primary_of(existing)
-            primary_guest = self.get_guest(primary)
             members = existing + new
-            config = dict(primary_guest.get_sentinel_config(),
-                          primary=primary_guest.get_node_ip()[0],
-                          members=[self.get_guest(i).get_node_ip()[0]
-                                   for i in members])
+            if adopting:
+                # The instance has no sentinel to tell its role yet.
+                primary = existing[0]
+            else:
+                primary = self._primary_of(existing)
+            primary_guest = self.get_guest(primary)
+            primary_ip = primary_guest.get_node_ip()[0]
+            ips = [self.get_guest(i).get_node_ip()[0] for i in members]
+            if adopting:
+                mode = self.db_info.get_properties().get(
+                    sentinel_api.MODE_KEY, sentinel_api.SYNC)
+                config = dict(cluster_passwords(), primary=primary_ip,
+                              members=ips, mode=mode)
+                LOG.info("Cluster %s is made of instance %s: installing "
+                         "it as the primary, %s mode.", cluster_id,
+                         primary.id, mode)
+                self._open_cluster_ports(context, primary)
+                # Its server starts again, with its sentinel; in sync
+                # mode it takes writes once a replica follows it.
+                primary_guest.sentinel_install(config)
+            else:
+                config = dict(primary_guest.get_sentinel_config(),
+                              primary=primary_ip, members=ips)
             LOG.info("Cluster %s: %s join as replicas of %s.", cluster_id,
                      ', '.join(i.id for i in new), config['primary'])
             for instance in new:
                 self.get_guest(instance).sentinel_install(config)
-            for instance in new:
+            for instance in (existing if adopting else []) + new:
                 self.get_guest(instance).cluster_complete()
             self._set_quorum(members)
             self._enable_root_on(context, existing, new)
             if self._load_balancer_enabled():
                 self._sync_load_balancer(context, cluster_id, members)
+            if adopting:
+                self._conversion_done()
 
+        def _failed(why):
+            if adopting:
+                self._undo_conversion(context, cluster_id, new_instance_ids,
+                                      why)
+            else:
+                self._fail_new_members(new_instance_ids)
+
+        adopting = bool(self._converting())
+        undone = False
         timeout = Timeout(CONF.cluster_usage_timeout)
         try:
             _grow_cluster()
@@ -178,14 +212,45 @@ class RedisSentinelClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
             if t is not timeout:
                 raise
             LOG.exception("Timeout for growing cluster %s.", cluster_id)
-            self._fail_new_members(new_instance_ids)
-        except Exception:
+            _failed('timeout')
+            undone = adopting
+        except Exception as err:
             LOG.exception("Error growing cluster %s.", cluster_id)
-            self._fail_new_members(new_instance_ids)
+            _failed(err)
+            undone = adopting
         finally:
             timeout.cancel()
-            self.reset_task()
+            # A cluster that was not to be is deleted by now.
+            if not undone:
+                self.reset_task()
         LOG.debug("End grow_cluster (sentinel) for id: %s.", cluster_id)
+
+    def _release_source(self, context, source, new_instance_ids):
+        """The instance takes writes by itself again: the primary of
+        itself alone, waiting for no replica, its sentinel agreeing with
+        itself. The members that were to join are never to be elected
+        first: their sentinels would have one of them take over while
+        the instance's server starts again.
+        """
+        guest = self.get_guest(source)
+        try:
+            config = guest.get_sentinel_config()
+        except Exception as err:
+            # Never installed: nothing to take back.
+            LOG.info("Instance %s has no sentinel settings (%s): left as "
+                     "it is.", source.id, err)
+            return
+        for instance_id in new_instance_ids:
+            try:
+                member = load_any_instance(context, instance_id)
+                if member.server is not None:
+                    self.get_guest(member).sentinel_leave()
+            except Exception as err:
+                LOG.info("Member %s was not told to stay a replica: %s",
+                         instance_id, err)
+        ip = guest.get_node_ip()[0]
+        guest.sentinel_install(dict(config, primary=ip, members=[ip],
+                                    mode=sentinel_api.ASYNC))
 
     def _enable_root_on(self, context, existing, new):
         """Root of a Redis server is a user of its own, not data the

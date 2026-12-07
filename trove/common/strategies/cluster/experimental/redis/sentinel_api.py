@@ -47,6 +47,8 @@ class RedisSentinelCluster(common_api.HomogeneousCluster):
     MODES = (SYNC, ASYNC)
     DEFAULT_MODE = SYNC
     KEPT_PROPERTIES = (MODE_KEY,)
+    # An instance becomes the primary where it is (create_from_instance).
+    ADOPTS = True
 
     def shrink(self, instances):
         """Keep a majority of sentinels that can agree: at least

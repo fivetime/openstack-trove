@@ -151,6 +151,44 @@ class SentinelApiTest(trove_testtools.TestCase):
         self.assertEqual({'topology': 'sentinel', 'replication_mode': 'async'},
                          self.created.call_args[0][5])
 
+    def _made_of(self, props):
+        source = mock.Mock(id='i1')
+        mock.patch.object(common_api.HomogeneousCluster,
+                          '_validate_source').start()
+        mock.patch.object(common_api.HomogeneousCluster,
+                          '_like_the_source').start()
+        self.task_api.return_value.grow_cluster.side_effect = (
+            lambda cid, ids: self.db_info.calls.append(('grow_cluster',
+                                                        cid)))
+        self.created.return_value = [mock.Mock(id='i2'), mock.Mock(id='i3')]
+        redis_api.CLUSTERS.create_from_instance(
+            *self.args[:2], source, *self.args[2:], [{}, {}], props, None)
+        return source
+
+    def test_a_sentinel_cluster_made_of_an_instance(self):
+        source = self._made_of({'topology': 'sentinel',
+                                'replication_mode': 'async'})
+        # Of the sentinel topology before the task manager is asked, and
+        # being made of the instance.
+        self.assertEqual(
+            [('save_properties', {'topology': 'sentinel',
+                                  'replication_mode': 'async',
+                                  'converting_instance': 'i1'}),
+             ('grow_cluster', 'c1')], self.db_info.calls)
+        source.db_info.update.assert_called_once_with(cluster_id='c1',
+                                                      type='member')
+        # The members that join are not to run in cluster mode.
+        self.assertEqual('sentinel',
+                         self.created.call_args[0][5]['topology'])
+
+    def test_a_redis_cluster_is_not_made_of_an_instance(self):
+        self.assertTrue(redis_api.CLUSTERS.ADOPTS)
+        for props in ({}, {'topology': 'cluster'}):
+            self.assertRaisesRegex(
+                exception.BadRequest, 'topology cluster cannot be made',
+                self._made_of, props)
+        self.assertEqual([], self.db_info.calls)
+
     @mock.patch.object(instance_models.DBInstance, 'find_all')
     def test_a_shrink_keeps_the_minimum(self, find_all):
         cluster = sentinel_api.RedisSentinelCluster.__new__(
@@ -393,6 +431,90 @@ class SentinelAfterTheBuildTest(trove_testtools.TestCase):
         self.roles = {}
         self._grow()
         self.assertEqual([('failed', ['i4']), ('reset',)], self.calls)
+
+    def _made_of_i1(self, mode='sync'):
+        # i1 is an instance, with its data and no sentinel; i2 and i3 are
+        # to join it.
+        self.tasks.db_info = _DBInfo({'topology': 'sentinel',
+                                      'replication_mode': mode,
+                                      'converting_instance': 'i1'})
+        self.roles = {}
+        self.tasks._open_cluster_ports = mock.Mock(
+            side_effect=lambda ctx, i: self.calls.append(('ports', i.id)))
+        self.tasks._undo_conversion = mock.Mock(
+            side_effect=lambda ctx, cid, ids, why: self.calls.append(
+                ('undo', tuple(ids))))
+        mock.patch.object(
+            sentinel_taskmanager, 'cluster_passwords',
+            return_value={'admin_password': 'new'}).start()
+
+    def test_a_cluster_made_of_an_instance(self):
+        self._made_of_i1(mode='async')
+        self.tasks.grow_cluster('ctx', 'c1', ['i2', 'i3'])
+        config = {'admin_password': 'new', 'primary': '10.0.0.1',
+                  'members': ['10.0.0.1', '10.0.0.2', '10.0.0.3'],
+                  'mode': 'async'}
+        self.assertEqual(
+            [('ports', 'i1'),
+             # The instance first, as the primary, with passwords of the
+             # cluster's own; the others join it.
+             ('sentinel_install', 'i1', config),
+             ('sentinel_install', 'i2', config),
+             ('sentinel_install', 'i3', config),
+             ('cluster_complete', 'i1'),
+             ('cluster_complete', 'i2'),
+             ('cluster_complete', 'i3')] +
+            [('sentinel_set_quorum', i, 2) for i in ('i1', 'i2', 'i3')] +
+            [('lb', ['i1', 'i2', 'i3']), ('reset',)],
+            self.calls)
+        # A cluster like any other from now on.
+        self.assertEqual({'topology': 'sentinel',
+                          'replication_mode': 'async'},
+                         self.tasks.db_info.get_properties())
+        self.tasks._undo_conversion.assert_not_called()
+
+    def test_the_instance_is_untouched_until_the_others_are_there(self):
+        self._made_of_i1()
+        self.tasks._all_instances_ready.return_value = False
+        self.tasks.grow_cluster('ctx', 'c1', ['i2', 'i3'])
+        # Undone, and deleted: not reset.
+        self.assertEqual([('undo', ('i2', 'i3'))], self.calls)
+
+    def test_a_cluster_that_cannot_be_made_is_undone(self):
+        self._made_of_i1()
+        # The endpoint cannot be made: no cluster without it.
+        self.tasks._sync_load_balancer.side_effect = Exception('octavia')
+        self.tasks.grow_cluster('ctx', 'c1', ['i2', 'i3'])
+        self.assertEqual(('undo', ('i2', 'i3')), self.calls[-1])
+        self.assertIn('converting_instance',
+                      self.tasks.db_info.get_properties())
+        self.tasks._fail_new_members.assert_not_called()
+
+    def test_the_instance_goes_on_by_itself(self):
+        # i3 never got a server.
+        self.gone = {'i3'}
+        self.tasks._release_source('ctx', mock.Mock(id='i1'), ['i2', 'i3'])
+        self.assertEqual(
+            # No member that was to join takes over while the instance's
+            # server starts again; then the primary of itself alone,
+            # waiting for no replica, with the passwords it has.
+            [('sentinel_leave', 'i2'),
+             ('sentinel_install', 'i1', {
+                 'admin_password': 'adm', 'sentinel_password': 'sen',
+                 'sentinel_admin_password': 'tsen', 'mode': 'async',
+                 'primary': '10.0.0.1', 'members': ['10.0.0.1']})],
+            self.calls)
+
+    def test_an_instance_never_installed_is_left_as_it_is(self):
+        guest = self.tasks.get_guest
+
+        def no_sentinel(instance):
+            g = guest(instance)
+            g.get_sentinel_config.side_effect = Exception('no password')
+            return g
+        self.tasks.get_guest = no_sentinel
+        self.tasks._release_source('ctx', mock.Mock(id='i1'), ['i2', 'i3'])
+        self.assertEqual([], self.calls)
 
     def test_the_primary_leaves_after_handing_over(self):
         mock.patch.object(sentinel_taskmanager.utils, 'poll_until',
