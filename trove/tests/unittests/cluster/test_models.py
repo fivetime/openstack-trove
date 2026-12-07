@@ -174,6 +174,43 @@ class TestModels(trove_testtools.TestCase):
             test_instances, required_size=required_volume_size)
 
     @patch.object(clients, 'create_neutron_client', return_value=MagicMock())
+    def test_a_nic_by_its_subnet_gets_the_subnets_network(self, neutron):
+        neutron.return_value.show_subnet.return_value = {
+            'subnet': {'network_id': 'net-1'}}
+        test_instances = [
+            {'nics': [{"subnet_id": "subnet-1"}]},
+            {'nics': [{"subnet_id": "subnet-1", "network_id": "net-1"}]},
+            {'nics': [{"net-id": "net-1"}]}]
+
+        models.validate_instance_nics(Mock(), test_instances)
+
+        self.assertEqual(
+            [[{"subnet_id": "subnet-1", "network_id": "net-1"}],
+             [{"subnet_id": "subnet-1", "network_id": "net-1"}],
+             [{"network_id": "net-1"}]],
+            [instance['nics'] for instance in test_instances])
+        neutron.return_value.find_resource.assert_called_once_with(
+            'network', 'net-1')
+
+    @patch.object(clients, 'create_neutron_client', return_value=MagicMock())
+    def test_a_nic_refused(self, neutron):
+        neutron.return_value.show_subnet.return_value = {
+            'subnet': {'network_id': 'net-1'}}
+        # Neither a network nor a subnet; a subnet of another network.
+        self.assertRaises(exception.NetworkNotProvided,
+                          models.validate_instance_nics, Mock(),
+                          [{'nics': [{"ip_address": "192.0.2.5"}]}])
+        self.assertRaises(exception.SubnetNotFound,
+                          models.validate_instance_nics, Mock(),
+                          [{'nics': [{"subnet_id": "subnet-1",
+                                      "network_id": "net-2"}]}])
+        neutron.return_value.show_subnet.side_effect = (
+            neutron_exceptions.NotFound())
+        self.assertRaises(exception.NetworkNotFound,
+                          models.validate_instance_nics, Mock(),
+                          [{'nics': [{"subnet_id": "subnet-9"}]}])
+
+    @patch.object(clients, 'create_neutron_client', return_value=MagicMock())
     def test_validate_instance_nics(self, create_neutron_cli_mock):
 
         test_instances = [

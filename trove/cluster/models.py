@@ -758,19 +758,43 @@ def validate_volume_size(size):
 
 
 def validate_instance_nics(context, instances):
-    """Checking networks are same for the cluster."""
+    """Checking networks are same for the cluster.
+
+    A nic names its network (``network_id``, ``net-id``) or its subnet
+    (``subnet_id``), whose network it then gets, as an instance's nic
+    does: the members are created from what is left here.
+    """
+    neutron_client = clients.create_neutron_client(context)
     instance_nics = []
     for instance in instances:
         nics = instance.get('nics')
-        if nics:
-            instance_nics.append(nics[0].get('network_id'))
+        if not nics:
+            continue
+        for nic in nics:
+            network_id = nic.get('network_id', nic.get('net-id'))
+            subnet_id = nic.get('subnet_id')
+            if not network_id and not subnet_id:
+                raise exception.NetworkNotProvided(
+                    resource='network or subnet')
+            if subnet_id:
+                try:
+                    actual_network = neutron_client.show_subnet(
+                        subnet_id)['subnet']['network_id']
+                except neutron_exceptions.NotFound:
+                    raise exception.NetworkNotFound(uuid=subnet_id)
+                if network_id and actual_network != network_id:
+                    raise exception.SubnetNotFound(subnet_id=subnet_id,
+                                                   network_id=network_id)
+                network_id = actual_network
+            nic['network_id'] = network_id
+            nic.pop('net-id', None)
+        instance_nics.append(nics[0]['network_id'])
     if len(set(instance_nics)) > 1:
         raise exception.ClusterNetworksNotEqual()
     if not instance_nics:
         return
     instance_nic = instance_nics[0]
     try:
-        neutron_client = clients.create_neutron_client(context)
         neutron_client.find_resource('network', instance_nic)
     except neutron_exceptions.NotFound:
         raise exception.NetworkNotFound(uuid=instance_nic)
