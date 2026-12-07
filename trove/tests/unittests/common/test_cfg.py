@@ -50,3 +50,14 @@ class ConfigurationPropertyTest(trove_testtools.TestCase):
         mock_conf.get.assert_called_once_with('postgresql')
         datastore_config.get.assert_called_once_with('ignore_dbs')
         mock_warning.assert_not_called()
+
+
+class TestMariaDBReservedUsers(trove_testtools.TestCase):
+
+    def test_the_images_healthcheck_account_is_reserved(self):
+        # The account of the image's healthcheck.sh: a tenant that drops
+        # it or changes its password leaves the container unhealthy.
+        self.assertIn('healthcheck',
+                      cfg.get_ignored_users(datastore_manager='mariadb'))
+        self.assertNotIn('healthcheck',
+                         cfg.get_ignored_users(datastore_manager='mysql'))

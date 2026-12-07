@@ -2308,8 +2308,12 @@ mariadb_opts = [
                help='Root controller implementation for mysql.'),
     # clusterrepuser is the account Galera cluster members are given by the
     # task manager; their health check logs in with it.
+    # healthcheck: the account the MariaDB image makes for its
+    # healthcheck.sh, which the container's health check runs. Without it
+    # the container is unhealthy and the instance is shown as crashed.
     cfg.ListOpt('ignore_users',
-                default=['os_admin', 'root', 'clusterrepuser'],
+                default=['os_admin', 'root', 'clusterrepuser',
+                         'healthcheck'],
                 help='Users to exclude when listing users.',
                 deprecated_name='ignore_users',
                 deprecated_group='DEFAULT'),
