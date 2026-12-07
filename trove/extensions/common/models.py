@@ -175,13 +175,19 @@ class RootHistory(object):
 
 def load_via_context(cls, context, instance_id):
     """Creates guest and fetches pagination arguments from the context."""
-    load_and_verify(context, instance_id,
-                    enabled_datastore=EXTENSIONS_SUPPORTED_DATASTORES)
+    instance = load_and_verify(
+        context, instance_id,
+        enabled_datastore=EXTENSIONS_SUPPORTED_DATASTORES)
     limit = utils.pagination_limit(context.limit, cls.DEFAULT_LIMIT)
     client = create_guest_client(context, instance_id)
     # The REST API standard dictates that we *NEVER* include the marker.
-    return cls.load_with_client(client=client, limit=limit,
-                                marker=context.marker, include_marker=False)
+    # The datastore's own reserved names, not MySQL's: the guest leaves
+    # out those it knows, and one made before a name was reserved does
+    # not know it.
+    return cls.load_with_client(
+        client=client, limit=limit, marker=context.marker,
+        include_marker=False,
+        datastore_manager=instance.datastore_version.manager)
 
 
 def persisted_models():
