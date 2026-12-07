@@ -570,7 +570,12 @@ class MemberRolesMixin(object):
         instances, ip_list = super(MemberRolesMixin, self)._build_instances(
             ip_to_be_published_for, instance_dict_to_be_published_for)
         if self.load_servers:
-            roles = self._member_roles(self.cluster.instances)
+            # The members the view has loaded already, not once more:
+            # loading them asks Nova of every one (a second or so each,
+            # half of what showing a cluster of three took).
+            loaded = getattr(self, 'loaded_instances', None)
+            roles = self._member_roles(
+                self.cluster.instances if loaded is None else loaded)
             for instance_dict in instances:
                 if roles.get(instance_dict['id']) is not None:
                     instance_dict['role'] = roles[instance_dict['id']]

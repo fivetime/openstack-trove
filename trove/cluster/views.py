@@ -97,6 +97,9 @@ class ClusterView(object):
             cluster_instances = self.cluster.instances
         else:
             cluster_instances = self.cluster.instances_without_server
+        # For what else the view shows of the members: loading them asks
+        # Nova of every one.
+        self.loaded_instances = cluster_instances
         for instance in cluster_instances:
             instance_dict = {
                 "id": instance.id,
