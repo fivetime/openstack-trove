@@ -75,6 +75,9 @@ MODES = (ASYNC, SYNC, STRICT)
 CLUSTER_FILE = '/etc/postgresql/trove-cluster.json'
 # The system overrides in conf.d: the server settings of every member,
 # what a standby streams from, what the primary's commits wait for.
+# The wal senders of every member. A backup of a member is recovered with
+# no fewer (manager.RECOVERY_SETTINGS).
+MAX_WAL_SENDERS = 20
 CNF_SETTINGS = 'cluster-settings'
 CNF_REPLICATION = 'cluster-replication'
 CNF_SYNC = 'cluster-sync'
@@ -285,7 +288,8 @@ class PostgresqlClusterAppMixin(object):
         timeout = '%ss' % conf.cluster_wal_timeout
         return {'wal_level': 'replica', 'hot_standby': 'on',
                 'wal_log_hints': 'on',
-                'max_wal_senders': 20, 'max_replication_slots': 20,
+                'max_wal_senders': MAX_WAL_SENDERS,
+                'max_replication_slots': 20,
                 'wal_sender_timeout': timeout,
                 'wal_receiver_timeout': timeout,
                 'max_slot_wal_keep_size': conf.cluster_max_slot_wal_keep_size,

@@ -251,3 +251,36 @@ class TestPostgresManager(trove_testtools.TestCase):
             self.pg_manager.wait_for_txn(None, '0/9FFFFFF0')
         # Not caught up at 0/A000000, which is before 0/9FFFFFF0.
         self.assertRaises(StopIteration, next, replayed)
+
+    def _settings(self):
+        self.pg_manager.app = mock.Mock()
+        return self.pg_manager.app.configuration_manager
+
+    def test_a_backup_is_recovered_with_the_members_wal_senders(self):
+        # A cluster's backup comes from a member; with fewer wal senders
+        # than the member had the recovery aborts.
+        from trove.guestagent.datastore.postgres import cluster
+        conf = self._settings()
+        self.pg_manager._raise_settings_for_recovery()
+        conf.apply_system_override.assert_called_once_with(
+            {'max_wal_senders': cluster.MAX_WAL_SENDERS}, 'recovery')
+        self.assertEqual(
+            cluster.MAX_WAL_SENDERS,
+            cluster.PostgresqlClusterAppMixin._cluster_settings(
+                mock.Mock())['max_wal_senders'])
+
+    def test_its_own_settings_once_the_recovery_is_over(self):
+        conf = self._settings()
+        self.pg_manager.app.is_replica.return_value = False
+        self.pg_manager._lower_settings_after_recovery()
+        conf.remove_system_override.assert_called_once_with('recovery')
+        self.pg_manager.app.restart.assert_called_once_with()
+
+    def test_the_recovery_settings_stay_while_it_recovers(self):
+        conf = self._settings()
+        for answer in (mock.Mock(return_value=True),
+                       mock.Mock(side_effect=Exception('starting up'))):
+            self.pg_manager.app.is_replica = answer
+            self.pg_manager._lower_settings_after_recovery()
+        conf.remove_system_override.assert_not_called()
+        self.pg_manager.app.restart.assert_not_called()

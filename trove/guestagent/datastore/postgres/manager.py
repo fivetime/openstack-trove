@@ -35,6 +35,9 @@ from trove.guestagent import guest_log
 LOG = logging.getLogger(__name__)
 CONF = cfg.CONF
 PG_FILE_AUTOCONF = 'postgresql.auto.conf'
+# What a backup is recovered with, and under which name it is set.
+RECOVERY_SETTINGS = {'max_wal_senders': cluster.MAX_WAL_SENDERS}
+CNF_RECOVERY = 'recovery'
 WAL_SAFETY_FACTOR = 5
 
 
@@ -195,10 +198,44 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
 
         # config_file can only be set on the postgres command line
         command = f"postgres -c config_file={service.CONFIG_FILE}"
+        recovering = bool(backup_info) and not snapshot
+        if recovering:
+            self._raise_settings_for_recovery()
         self.app.start_db(ds_version=ds_version, command=command)
+        if recovering:
+            self._lower_settings_after_recovery()
         # A cluster member: the mode it was created with, for the task
         # manager.
         self.keep_cluster_mode_of(cluster_config)
+
+    def _raise_settings_for_recovery(self):
+        """A recovery stops when a setting is lower than it was on the
+        server the WAL comes from ("recovery aborted because of insufficient
+        parameter settings"). A backup of a cluster comes from a member,
+        whose wal senders are more than an instance's: an instance
+        recovers a backup with the members' number.
+        """
+        self.app.configuration_manager.apply_system_override(
+            RECOVERY_SETTINGS, CNF_RECOVERY)
+
+    def _lower_settings_after_recovery(self):
+        """The instance's own settings once the recovery is over: its
+        replicas, made with an instance's settings, must not have less
+        than it has.
+        """
+        try:
+            if self.app.is_replica():
+                # Still recovering; the settings stay until a restart
+                # finds the recovery over.
+                LOG.warning("Recovery not over; keeping the settings it "
+                            "needs")
+                return
+        except Exception as err:
+            LOG.warning("Could not tell whether the recovery is over, "
+                        "keeping the settings it needs: %s", err)
+            return
+        self.app.configuration_manager.remove_system_override(CNF_RECOVERY)
+        self.app.restart()
 
     def apply_overrides(self, context, overrides):
         """Reload config."""
