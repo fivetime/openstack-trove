@@ -45,6 +45,9 @@ ROLES = {('primary', 'PRIMARY'): 'primary',
          ('standby', 'DETACHED'): 'disconnected',
          ('rebuilding', None): 'recovering',
          ('stopped', None): 'offline'}
+# A member that says it is a primary and is not the cluster's: not yet
+# given the primary's data, or not yet back under the new primary.
+JOINING = 'joining'
 # What the primary reports a standby's sync_state as when a commit waits
 # for it.
 SYNCHRONOUS_STATES = ('sync', 'quorum')
@@ -147,17 +150,21 @@ class PostgresqlRolesMixin(common_api.MemberRolesMixin):
             except Exception as err:
                 LOG.info("Member %s did not tell its role: %s", instance.id,
                          err)
-        standbys = {}
         self._mode = None
         for answer in answers.values():
-            if answer.get('state') == 'primary':
-                standbys = answer.get('standbys') or {}
             self._mode = self._mode or answer.get('mode')
+        primary_id = self._the_primary(instances, answers)
+        standbys = (answers[primary_id].get('standbys') or {}
+                    if primary_id else {})
         roles = {}
         for instance in instances:
             answer = answers.get(instance.id)
             if not answer:
                 roles[instance.id] = 'unknown'
+                continue
+            if (answer.get('state') == 'primary' and
+                    instance.id != primary_id):
+                roles[instance.id] = JOINING
                 continue
             if (answer.get('state') == 'standby' and
                     answer.get('role') == 'STREAMING'):
@@ -167,6 +174,26 @@ class PostgresqlRolesMixin(common_api.MemberRolesMixin):
                         'sync_state') in SYNCHRONOUS_STATES else 'ASYNC')
             roles[instance.id] = self._role_name(answer)
         return roles
+
+    def _the_primary(self, instances, answers):
+        """Which of the members that say they are a primary is the
+        cluster's. A member created by a grow is a server of its own until
+        it is given the primary's data, and a former primary says so until
+        it has rejoined: neither is the cluster's primary, nor knows its
+        standbys. The cluster's is the one the task manager recorded as
+        taking the writes; failing that, the one standbys stream from;
+        failing that, with a single one, that one.
+        """
+        said = [instance for instance in instances
+                if (answers.get(instance.id) or {}).get('state') == 'primary']
+        if len(said) < 2:
+            return said[0].id if said else None
+        writers = set(self._build_health().get('writers') or [])
+        for chosen in ([i for i in said if i.name in writers],
+                       [i for i in said if answers[i.id].get('standbys')]):
+            if len(chosen) == 1:
+                return chosen[0].id
+        return None
 
     def data(self):
         result = super(PostgresqlRolesMixin, self).data()

@@ -183,6 +183,38 @@ class PostgresqlViewTest(trove_testtools.TestCase):
                           'unknown'],
                          [i['role'] for i in instances])
 
+    def _two_primaries(self, build, writers, joined_standbys):
+        # A grow: the new member, a server of its own until it is given
+        # the primary's data, answers last and says it is a primary.
+        roles = {
+            'i1': {'state': 'primary', 'role': 'PRIMARY', 'mode': 'sync',
+                   'standbys': joined_standbys},
+            'i2': {'state': 'standby', 'role': 'STREAMING', 'mode': 'sync'},
+            'i3': {'state': 'primary', 'role': 'PRIMARY', 'mode': 'sync',
+                   'standbys': {}}}
+        build.return_value = ([{'id': i} for i in roles], [])
+        view = self._view(roles)
+        for instance in view.cluster.instances:
+            instance.name = 'name-' + instance.id
+        view._build_health = mock.Mock(return_value={'writers': writers})
+        instances, _ips = view.build_instances()
+        return [i['role'] for i in instances]
+
+    @mock.patch.object(cluster_views.ClusterView, '_build_instances')
+    def test_a_member_not_yet_joined_is_no_primary(self, build):
+        standbys = {'i2': {'state': 'streaming', 'sync_state': 'quorum'}}
+        # The writer the task manager recorded; without one, the member
+        # standbys stream from.
+        self.assertEqual(['primary', 'sync-standby', 'joining'],
+                         self._two_primaries(build, ['name-i1'], standbys))
+        self.assertEqual(['primary', 'sync-standby', 'joining'],
+                         self._two_primaries(build, [], standbys))
+
+    @mock.patch.object(cluster_views.ClusterView, '_build_instances')
+    def test_two_primaries_and_no_telling_which(self, build):
+        self.assertEqual(['joining', 'standby', 'joining'],
+                         self._two_primaries(build, [], {}))
+
     @mock.patch.object(cluster_views.ClusterView, '_build_instances')
     def test_a_streaming_standby_without_a_primary_answering(self, build):
         roles = {'i1': exception.GuestTimeout(),
