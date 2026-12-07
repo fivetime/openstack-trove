@@ -56,7 +56,8 @@ class PostgresqlTaskManagerStrategy(
         return pg_recovery.PostgresqlClusterRecovery(manager)
 
 
-class PostgresqlClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
+class PostgresqlClusterTasks(common_taskmanager.ClusterAdoptionMixin,
+                             common_taskmanager.ClusterEntryTasksMixin,
                              task_models.ClusterTasks):
     """Create, grow, shrink, restart and upgrade a PostgreSQL cluster.
 
@@ -245,6 +246,21 @@ class PostgresqlClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
             new_instances = [Instance.load(context, instance_id)
                              for instance_id in new_instance_ids]
             members = self._members(existing_instances + new_instances)
+            if adopting:
+                # The instance the cluster is made of becomes its primary,
+                # with its data as it is; only now that the others are
+                # there to join it, for its server restarts.
+                mode = (self.db_info.get_properties().get(pg_api.MODE_KEY)
+                        or pg_api.SYNC)
+                replication_user = {
+                    'name': REPLICATION_USER,
+                    'password': utils.generate_random_password()}
+                LOG.info("Cluster %s is made of instance %s: installing "
+                         "it as the primary, mode %s.", cluster_id,
+                         primary.id, mode)
+                self._open_cluster_ports(context, primary)
+                primary_guest.install_cluster(self._config(
+                    members, mode, replication_user, primary.id, None))
             for instance in new_instances:
                 self._install_standby(primary, primary_guest, instance,
                                       members, mode, replication_user)
@@ -252,11 +268,31 @@ class PostgresqlClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
                                          new_instances)
             self._update_members(existing_instances + new_instances,
                                  members, mode)
-            for instance in new_instances:
+            for instance in ((existing_instances if adopting else []) +
+                             new_instances):
                 self.get_guest(instance).cluster_complete()
-            self._sync_load_balancer_or_log(
-                context, cluster_id, existing_instances + new_instances)
+            if adopting:
+                # A cluster without its endpoint is of no use, as when one
+                # is created.
+                if self._load_balancer_enabled():
+                    self._sync_load_balancer(
+                        context, cluster_id,
+                        existing_instances + new_instances)
+                self._conversion_done()
+            else:
+                self._sync_load_balancer_or_log(
+                    context, cluster_id, existing_instances + new_instances)
 
+        def _failed(why):
+            if adopting:
+                self._undo_conversion(context, cluster_id, new_instance_ids,
+                                      why)
+            else:
+                self._fail_new_members(new_instance_ids)
+
+        # A cluster being made of an instance: the grow is its creation.
+        adopting = bool(self._converting())
+        undone = False
         timeout = Timeout(CONF.cluster_usage_timeout)
         try:
             _grow_cluster()
@@ -264,16 +300,39 @@ class PostgresqlClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
             if t is not timeout:
                 raise  # not my timeout
             LOG.exception("Timeout for growing cluster.")
-            self._fail_new_members(new_instance_ids)
-        except Exception:
+            _failed('timeout')
+            undone = adopting
+        except Exception as err:
             LOG.exception("Error growing cluster %s.", cluster_id)
-            self._fail_new_members(new_instance_ids)
+            _failed(err)
+            undone = adopting
         finally:
             timeout.cancel()
-            # The cluster goes on, with or without the new members.
-            self.reset_task()
+            # The cluster goes on, with or without the new members; one
+            # that was not to be is deleted by now.
+            if not undone:
+                self.reset_task()
 
         LOG.debug("End grow_cluster for id: %s.", cluster_id)
+
+    def _release_source(self, context, source, new_instance_ids):
+        """The instance takes writes by itself again: a cluster of one
+        member, whose commits wait for no standby, with no slot kept for
+        the members that were to join, and no probe.
+        """
+        guest = self.get_guest(source)
+        context_of = guest.get_cluster_context()
+        if not context_of.get('replication_user'):
+            # Never installed: nothing to take back.
+            return
+        guest.update_cluster_members({source.id: self.get_ip(source)},
+                                     pg_api.ASYNC)
+        for instance_id in new_instance_ids:
+            try:
+                guest.drop_member_slot(instance_id)
+            except Exception as err:
+                LOG.info("No slot of %s to drop: %s", instance_id, err)
+        guest.leave_cluster()
 
     def shrink_cluster(self, context, cluster_id, removal_instance_ids):
         LOG.debug("Begin PostgreSQL shrink_cluster for id: %s.", cluster_id)

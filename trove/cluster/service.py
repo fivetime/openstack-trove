@@ -170,9 +170,31 @@ class ClusterController(wsgi.Controller):
         policy.authorize_on_tenant(context, 'cluster:create')
 
         name = body['cluster']['name']
-        datastore_args = body['cluster'].get('datastore', {})
-        datastore, datastore_version = (
-            datastore_models.get_datastore_version(**datastore_args))
+        source_id = body['cluster'].get('instance')
+        if source_id:
+            # A cluster made of an instance is of the instance's datastore.
+            source = models.load_source_instance(context, source_id)
+            datastore, datastore_version = (
+                source.datastore, source.datastore_version)
+            given = body['cluster'].get('datastore') or {}
+            if ((given.get('type') and given['type'] not in (
+                    datastore.name, datastore.id)) or
+                (given.get('version') and given['version'] not in (
+                    datastore_version.name, datastore_version.id))):
+                raise exception.BadRequest(_(
+                    "Instance %(id)s is of %(ds)s %(version)s: a cluster "
+                    "made of it is too.") % {
+                        'id': source_id, 'ds': datastore.name,
+                        'version': datastore_version.name})
+        else:
+            source = None
+            if not body['cluster'].get('datastore'):
+                raise exception.BadRequest(_(
+                    "A cluster needs a datastore, or an instance to be "
+                    "made of."))
+            datastore_args = body['cluster'].get('datastore', {})
+            datastore, datastore_version = (
+                datastore_models.get_datastore_version(**datastore_args))
 
         # Since Victoria, guest agent uses docker.
         # Get image_id from glance if image_id in datastore_versions table
@@ -200,7 +222,14 @@ class ClusterController(wsgi.Controller):
         nodes = body['cluster']['instances']
         instances = []
         for node in nodes:
-            flavor_id = utils.get_id_from_href(node['flavorRef'])
+            if 'flavorRef' in node:
+                flavor_id = utils.get_id_from_href(node['flavorRef'])
+            elif source is None:
+                raise exception.BadRequest(_(
+                    "Every instance of a cluster needs a flavorRef."))
+            else:
+                # The instance's, like what else a member does not name.
+                flavor_id = None
             volume_size = volume_type = nics = availability_zone = None
             modules = None
             if 'volume' in node:
@@ -232,11 +261,20 @@ class ClusterController(wsgi.Controller):
                                                                request=req)
         with StartNotification(context, name=name, datastore=datastore.name,
                                datastore_version=datastore_version.name):
-            cluster = models.Cluster.create(context, name, datastore,
-                                            datastore_version, instances,
-                                            extended_properties,
-                                            locality, configuration,
-                                            image_id)
+            if source is not None:
+                if configuration:
+                    raise exception.BadRequest(_(
+                        "A cluster made of an instance keeps the "
+                        "instance's configuration group."))
+                cluster = models.Cluster.create_from_instance(
+                    context, name, source, datastore, datastore_version,
+                    instances, extended_properties, locality, image_id)
+            else:
+                cluster = models.Cluster.create(context, name, datastore,
+                                                datastore_version, instances,
+                                                extended_properties,
+                                                locality, configuration,
+                                                image_id)
         cluster.locality = locality
         view = views.load_view(cluster, req=req, load_servers=False)
         return wsgi.Result(view.data(), 200)

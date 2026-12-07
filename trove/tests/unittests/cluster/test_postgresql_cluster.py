@@ -455,6 +455,94 @@ class PostgresqlTasksTest(trove_testtools.TestCase):
         self.tasks._check_cluster_for_root.assert_called_once()
         self.tasks.reset_task.assert_called_once()
 
+    def _made_of_i1(self, db_instance, instance):
+        # i1 is an instance, with its data; i2 and i3 are to join it.
+        self.props = {'converting_instance': 'i1',
+                      'replication_mode': 'async'}
+        self.tasks.db_info.save_properties = mock.Mock(
+            side_effect=lambda props: setattr(self, 'props', props))
+        db_instance.find_all.return_value.all.return_value = (
+            self._instances('i1', 'i2', 'i3'))
+        instance.load.side_effect = lambda ctx, i: mock.Mock(id=i)
+        self.roles = {'i1': 'primary', 'i2': 'primary', 'i3': 'primary'}
+        self.tasks._open_cluster_ports = mock.Mock(
+            side_effect=lambda ctx, i: self.calls.append(('ports', i.id)))
+        self.tasks._undo_conversion = mock.Mock(
+            side_effect=lambda ctx, cid, ids, why: self.calls.append(
+                ('undo', tuple(ids))))
+
+    @mock.patch.object(pg_taskmanager, 'Instance')
+    @mock.patch.object(pg_taskmanager, 'DBInstance')
+    def test_a_cluster_made_of_an_instance(self, db_instance, instance):
+        self._made_of_i1(db_instance, instance)
+        self.tasks.grow_cluster('ctx', 'c1', ['i2', 'i3'])
+        members = {'i1': '10.0.0.1', 'i2': '10.0.0.2', 'i3': '10.0.0.3'}
+        self.assertEqual(
+            [('ports', 'i1'),
+             # The instance, as the primary, in the mode asked for, once
+             # the others are there.
+             ('install_cluster', 'i1', self._config('i1', None,
+                                                    mode='async')),
+             ('create_member_slot', 'i1', 'i2'),
+             ('install_cluster', 'i2', self._config(
+                 'i2', {'id': 'i1', 'host': '10.0.0.1'}, mode='async')),
+             ('create_member_slot', 'i1', 'i3'),
+             ('install_cluster', 'i3', self._config(
+                 'i3', {'id': 'i1', 'host': '10.0.0.1'}, mode='async')),
+             ('update_cluster_members', 'i1', members, 'async'),
+             ('update_cluster_members', 'i2', members, 'async'),
+             ('update_cluster_members', 'i3', members, 'async'),
+             ('cluster_complete', 'i1'),
+             ('cluster_complete', 'i2'),
+             ('cluster_complete', 'i3'),
+             ('sync', ('i1', 'i2', 'i3'))],
+            self.calls)
+        # A cluster like any other from now on.
+        self.assertEqual({'replication_mode': 'async'}, self.props)
+        self.tasks.reset_task.assert_called_once()
+        self.tasks._undo_conversion.assert_not_called()
+
+    @mock.patch.object(pg_taskmanager, 'Instance')
+    @mock.patch.object(pg_taskmanager, 'DBInstance')
+    def test_the_instance_is_untouched_until_the_others_are_there(
+            self, db_instance, instance):
+        self._made_of_i1(db_instance, instance)
+        self.tasks._all_instances_ready.return_value = False
+        self.tasks.grow_cluster('ctx', 'c1', ['i2', 'i3'])
+        self.assertEqual([('undo', ('i2', 'i3'))], self.calls)
+        # The cluster is deleted, not reset.
+        self.tasks.reset_task.assert_not_called()
+        self.tasks._fail_new_members.assert_not_called()
+
+    @mock.patch.object(pg_taskmanager, 'Instance')
+    @mock.patch.object(pg_taskmanager, 'DBInstance')
+    def test_a_cluster_that_cannot_be_made_is_undone(self, db_instance,
+                                                     instance):
+        self._made_of_i1(db_instance, instance)
+        # The endpoint cannot be made: no cluster without it.
+        self.tasks._sync_load_balancer.side_effect = Exception('octavia')
+        self.tasks.grow_cluster('ctx', 'c1', ['i2', 'i3'])
+        self.assertEqual(('undo', ('i2', 'i3')), self.calls[-1])
+        self.assertIn('converting_instance', self.props)
+        self.tasks.reset_task.assert_not_called()
+
+    def test_the_instance_goes_on_by_itself(self):
+        source = mock.Mock(id='i1')
+        self.tasks._release_source('ctx', source, ['i2', 'i3'])
+        self.assertEqual(
+            [('update_cluster_members', 'i1', {'i1': '10.0.0.1'}, 'async'),
+             ('drop_member_slot', 'i1', 'i2'),
+             ('drop_member_slot', 'i1', 'i3'),
+             ('leave_cluster', 'i1')],
+            self.calls)
+
+    def test_an_instance_never_installed_is_not_asked_to_leave(self):
+        source = mock.Mock(id='i1')
+        self.tasks.get_guest(source).get_cluster_context.return_value = {
+            'mode': 'sync', 'replication_user': None}
+        self.tasks._release_source('ctx', source, ['i2'])
+        self.assertEqual([], self.calls)
+
     @mock.patch.object(pg_taskmanager, 'Instance')
     @mock.patch.object(pg_taskmanager, 'DBInstance')
     def test_a_failed_grow_leaves_the_cluster_as_it_was(self, db_instance,

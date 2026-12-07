@@ -80,6 +80,8 @@ class PostgresqlCluster(common_api.HomogeneousCluster):
     # The primary archives the WAL a backup and its increments need; a
     # standby archives none.
     BACKUP_FROM = 'writer'
+    # Its primary, with its data as it is.
+    ADOPTS = True
 
     @classmethod
     def _validate_mode(cls, extended_properties):

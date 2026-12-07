@@ -259,10 +259,16 @@ cluster = {
         "properties": {
             "cluster": {
                 "type": "object",
-                "required": ["name", "datastore", "instances"],
+                "required": ["name", "instances"],
                 "additionalProperties": True,
                 "properties": {
                     "name": non_empty_string,
+                    # The instance a cluster is made of: it becomes the
+                    # member that has the data, "instances" are the
+                    # members that join it, and what they do not name
+                    # (the datastore, a flavor, a volume, a network) is
+                    # the instance's.
+                    "instance": uuid,
                     "datastore": {
                         "type": "object",
                         "required": ["type", "version"],
@@ -276,7 +282,6 @@ cluster = {
                         "type": "array",
                         "items": {
                             "type": "object",
-                            "required": ["flavorRef"],
                             "additionalProperties": True,
                             "properties": {
                                 "flavorRef": flavorref,

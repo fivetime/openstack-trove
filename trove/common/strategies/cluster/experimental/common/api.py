@@ -22,10 +22,12 @@ import json
 import time
 
 from oslo_log import log as logging
+from oslo_utils import excutils
 
 from trove.cluster import models as cluster_models
 from trove.cluster.tasks import ClusterTasks
 from trove.common import cfg
+from trove.common import clients
 from trove.common import cluster_health
 from trove.common import exception
 from trove.common.i18n import _
@@ -72,6 +74,13 @@ def validate_cluster_instances(context, instances, datastore,
 
     # Checking networks are same for the cluster
     cluster_models.validate_instance_nics(context, instances)
+
+
+#: The cluster property that names the instance a cluster is being made
+#: of, until its members have joined it.
+CONVERTING = 'converting_instance'
+#: The statuses of an instance a cluster can be made of.
+ADOPTED_STATUSES = ('ACTIVE', 'HEALTHY')
 
 
 class ClusterModeMixin(object):
@@ -232,6 +241,132 @@ class HomogeneousCluster(ClusterModeMixin, cluster_models.Cluster):
         task_api.load(context, datastore_version.manager).create_cluster(
             db_info.id)
 
+        return cls(context, db_info, datastore, datastore_version)
+
+    #: Whether a cluster of this class can be made of an instance: the
+    #: instance is its first member, the one with the data, and its task
+    #: manager's grow installs it as such before the others join it.
+    ADOPTS = False
+
+    @staticmethod
+    def _user_network_of(context, source):
+        """The network the instance's users reach it on."""
+        ports = clients.create_neutron_client(context).list_ports(
+            name='trove-%s' % source.id).get('ports', [])
+        for port in ports:
+            if port['network_id'] not in CONF.management_networks:
+                return port['network_id']
+        raise exception.BadRequest(_(
+            "Instance %s has no port on a network of its users.") %
+            source.id)
+
+    @classmethod
+    def _validate_source(cls, context, source):
+        """An instance a cluster can be made of: on its own, at rest and
+        reached only from its network.
+        """
+        def refuse(why):
+            raise exception.BadRequest(_(
+                "A cluster cannot be made of instance %(id)s: %(why)s.") %
+                {'id': source.id, 'why': why})
+
+        db_info = source.db_info
+        if db_info.cluster_id:
+            refuse(_("it is a member of a cluster"))
+        if db_info.slave_of_id:
+            refuse(_("it is a replica; detach it first"))
+        if DBInstance.find_all(slave_of_id=source.id, deleted=False).count():
+            refuse(_("it has replicas; detach or delete them first"))
+        if db_info.task_status != InstanceTasks.NONE:
+            refuse(_("it has a task (%s)") % db_info.task_status.action)
+        if source.status not in ADOPTED_STATUSES:
+            refuse(_("its status is %s") % source.status)
+        access = source.access or {}
+        if access.get('is_public'):
+            refuse(_("it is public, and a cluster's members are not"))
+        if access.get('allowed_cidrs'):
+            refuse(_("it has allowed_cidrs of its own, and a cluster's "
+                     "members do not"))
+
+    @classmethod
+    def _like_the_source(cls, context, source, instances):
+        """The members that join, with the instance's flavor, volume and
+        network where they name none; they are to be like it.
+        """
+        network_id = None
+        volume_type = None
+        for instance in instances:
+            if not instance.get('flavor_id'):
+                instance['flavor_id'] = source.flavor_id
+            if not instance.get('volume_size') and source.volume_size:
+                instance['volume_size'] = int(source.volume_size)
+                if not instance.get('volume_type') and source.volume_id:
+                    if volume_type is None:
+                        volume_type = clients.create_cinder_client(
+                            context).volumes.get(
+                                source.volume_id).volume_type
+                    instance['volume_type'] = volume_type
+            if not instance.get('nics'):
+                network_id = network_id or cls._user_network_of(
+                    context, source)
+                instance['nics'] = [{'network_id': network_id}]
+        cluster_models.assert_homogeneous_cluster(
+            instances, required_flavor=source.flavor_id,
+            required_volume_size=(int(source.volume_size)
+                                  if source.volume_size else None))
+
+    @classmethod
+    def create_from_instance(cls, context, name, source, datastore,
+                             datastore_version, instances,
+                             extended_properties, locality, image_id=None):
+        """A cluster made of ``source``: the instance is its first member
+        and the cluster grows by ``instances``. The task manager installs
+        the instance as the member that has the data before the others
+        join it; should that fail, the instance is an instance again and
+        the cluster is gone (CONVERTING tells it so).
+        """
+        ds_conf = CONF.get(datastore_version.manager)
+        if len(instances) + 1 < ds_conf.min_cluster_member_count:
+            raise exception.ClusterNumInstancesNotLargeEnough(
+                num_instances=ds_conf.min_cluster_member_count)
+        cls._validate_source(context, source)
+        extended_properties = cls._validate_mode(extended_properties)
+        cls._validate_repair(extended_properties)
+        cls._like_the_source(context, source, instances)
+        cls._validate_cluster_instances(context, instances, datastore,
+                                        datastore_version)
+
+        configuration_id = source.db_info.configuration_id
+        db_info = cluster_models.DBCluster.create(
+            name=name, tenant_id=context.project_id,
+            datastore_version_id=datastore_version.id,
+            task_status=ClusterTasks.GROWING_CLUSTER,
+            configuration_id=configuration_id)
+        kept = cls._kept_properties(extended_properties)
+        # The mode too: the task manager installs the instance with it.
+        if cls.MODE_KEY and extended_properties.get(cls.MODE_KEY):
+            kept[cls.MODE_KEY] = extended_properties[cls.MODE_KEY]
+        db_info.save_properties(dict(kept, **{CONVERTING: source.id}))
+        source.db_info.update(cluster_id=db_info.id, type='member')
+        try:
+            new_instances = cls._create_instances(
+                context, db_info, datastore, datastore_version, instances,
+                extended_properties, locality, configuration_id, image_id)
+            task_api.load(context, datastore_version.manager).grow_cluster(
+                db_info.id, [instance.id for instance in new_instances])
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                # The instance is an instance again. Members created
+                # before the failure are the cluster's still: it is
+                # deleted with them.
+                source.db_info.update(cluster_id=None, type=None)
+                left = DBInstance.find_all(cluster_id=db_info.id,
+                                           deleted=False).count()
+                if left:
+                    db_info.update(task_status=ClusterTasks.NONE)
+                    db_info.save_properties(kept)
+                else:
+                    db_info.delete()
         return cls(context, db_info, datastore, datastore_version)
 
     def grow(self, instances, image_id=None, held=False):

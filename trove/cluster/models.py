@@ -334,6 +334,34 @@ class Cluster(object):
             with excutils.save_and_reraise_exception():
                 cls._delete_group_of_unrecorded(context, name, locality)
 
+    @classmethod
+    def create_from_instance(cls, context, name, source, datastore,
+                             datastore_version, instances,
+                             extended_properties, locality, image_id=None):
+        """A cluster made of an instance: the instance becomes the member
+        that has the data and ``instances`` join it. For the datastores
+        whose cluster class adopts.
+        """
+        api_strategy = strategy.load_api_strategy(datastore_version.manager)
+        cluster_class = api_strategy.cluster_class
+        if not getattr(cluster_class, 'ADOPTS', False):
+            raise exception.BadRequest(_(
+                "A %s cluster cannot be made of an instance.") %
+                datastore.name)
+        if locality and placement.wanted(cluster_class,
+                                         extended_properties):
+            locality = placement.ShardPlacement(locality)
+        else:
+            locality = srv_grp.ServerGroup.build_scheduler_hint(
+                context, locality, name)
+        try:
+            return cluster_class.create_from_instance(
+                context, name, source, datastore, datastore_version,
+                instances, extended_properties, locality, image_id)
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                cls._delete_group_of_unrecorded(context, name, locality)
+
     @staticmethod
     def _delete_group_of_unrecorded(context, name, locality):
         try:
@@ -716,6 +744,11 @@ def get_required_volume_size(instances, volume_enabled):
         raise exception.VolumeNotSupported()
 
     return None
+
+
+def load_source_instance(context, instance_id):
+    """The instance a cluster is to be made of, the tenant's own."""
+    return inst_models.Instance.load(context, instance_id)
 
 
 def assert_homogeneous_cluster(instances, required_flavor=None,
