@@ -60,3 +60,6 @@ REGISTRY_EXT_DEFAULTS = {
     'db2':
         'trove.guestagent.datastore.db2.manager.Manager',
 }
+
+# Nova refuses server tags longer than this (nova.objects.tag.MAX_TAG_LENGTH).
+NOVA_MAX_TAG_LENGTH = 60
