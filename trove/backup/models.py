@@ -52,7 +52,7 @@ class Backup(object):
     @classmethod
     def create(cls, context, instance, name, description=None,
                parent_id=None, incremental=False, swift_container=None,
-               restore_from=None, storage_driver=None):
+               restore_from=None, storage_driver=None, cluster_id=None):
         """
         create db record for Backup
         :param cls:
@@ -68,6 +68,8 @@ class Backup(object):
                              region.
         :param storage_driver: The storage driver - that being use
                                to save backup data.
+        :param cluster_id: The cluster the backup is of, when instance is
+                           the member the cluster chose to take it on.
         :return:
         """
         backup_state = BackupState.NEW
@@ -112,7 +114,9 @@ class Backup(object):
             from trove.instance import models as inst_model
             instance_model = inst_model.Instance.load(context, instance_id)
             instance_model.validate_can_perform_action()
-            if instance_model.cluster_id is not None:
+            # A member is backed up as its cluster, on the member the
+            # cluster chooses (Cluster.backup_member), never by itself.
+            if instance_model.cluster_id != cluster_id:
                 raise exception.ClusterInstanceOperationNotSupported()
 
             cls.validate_can_perform_action(instance_model, 'backup_create')
@@ -165,7 +169,8 @@ class Backup(object):
                     checksum=checksum,
                     backup_type=backup_type,
                     size=size,
-                    storage_driver=storage_driver
+                    storage_driver=storage_driver,
+                    cluster_id=cluster_id
                 )
             except exception.InvalidModelError as ex:
                 LOG.exception("Unable to create backup record for "
@@ -254,7 +259,7 @@ class Backup(object):
 
     @classmethod
     def list(cls, context, datastore=None, instance_id=None, project_id=None,
-             all_projects=False):
+             all_projects=False, cluster_id=None):
         with DBBackup.query() as query:
             filters = [DBBackup.deleted == 0]
 
@@ -265,6 +270,8 @@ class Backup(object):
 
             if instance_id:
                 filters.append(DBBackup.instance_id == instance_id)
+            if cluster_id:
+                filters.append(DBBackup.cluster_id == cluster_id)
 
             if datastore:
                 ds = datastore_models.Datastore.load(datastore)
@@ -292,6 +299,29 @@ class Backup(object):
                                         tenant_id=context.project_id,
                                         deleted=False)
             return cls._paginate(context, query)
+
+    @classmethod
+    def last_completed_of_cluster(cls, context, cluster_id):
+        """The cluster's newest completed backup, full or incremental, on
+        whichever member it was taken: the parent an incremental backup of
+        the cluster continues from.
+        """
+        with DBBackup.query() as query:
+            return query.filter(
+                DBBackup.cluster_id == cluster_id,
+                DBBackup.deleted == 0,
+                DBBackup.state == BackupState.COMPLETED,
+            ).order_by(DBBackup.updated.desc()).first()
+
+    @classmethod
+    def running_of_cluster(cls, cluster_id):
+        """A backup of the cluster under way, if any."""
+        with DBBackup.query() as query:
+            return query.filter(
+                DBBackup.cluster_id == cluster_id,
+                DBBackup.deleted == 0,
+                DBBackup.state.in_(BackupState.RUNNING_STATES),
+            ).first()
 
     @classmethod
     def get_last_completed(cls, context, instance_id,
@@ -432,7 +462,7 @@ class DBBackup(DatabaseModelBase):
                     'size', 'tenant_id', 'state', 'instance_id',
                     'checksum', 'backup_timestamp', 'deleted', 'created',
                     'updated', 'deleted_at', 'parent_id',
-                    'datastore_version_id', 'storage_driver']
+                    'datastore_version_id', 'storage_driver', 'cluster_id']
     _table_name = 'backups'
 
     @property

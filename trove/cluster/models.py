@@ -344,6 +344,17 @@ class Cluster(object):
             LOG.exception("Could not clean up the server group of cluster "
                           "%s, which was not created", name)
 
+    def backup_member(self, parent=None):
+        """The member a backup of the cluster is taken on: the DBInstance.
+
+        ``parent``: the backup of the cluster an incremental backup
+        continues from, None for a full one. A datastore whose clusters
+        can be backed up says which member; by default they cannot.
+        """
+        raise exception.BadRequest(
+            _("Backups of a %s cluster are not supported.")
+            % self.datastore.name)
+
     def validate_cluster_available(self, valid_states=[ClusterTasks.NONE]):
         if self.db_info.task_status not in valid_states:
             log_fmt = ("This action cannot be performed on the cluster while "

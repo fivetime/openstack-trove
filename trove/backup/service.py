@@ -21,6 +21,7 @@ from trove.backup.models import BackupStrategy
 from trove.backup import views
 from trove.common import apischema
 from trove.common import exception
+from trove.common.i18n import _
 from trove.common import notification
 from trove.common.notification import StartNotification
 from trove.common import pagination
@@ -44,6 +45,7 @@ class BackupController(wsgi.Controller):
         LOG.debug("Listing backups for tenant %s", tenant_id)
         datastore = req.GET.get('datastore')
         instance_id = req.GET.get('instance_id')
+        cluster_id = req.GET.get('cluster_id')
         project_id = req.GET.get('project_id')
         all_projects = strutils.bool_from_string(req.GET.get('all_projects'))
         context = req.environ[wsgi.CONTEXT_KEY]
@@ -58,7 +60,8 @@ class BackupController(wsgi.Controller):
             datastore=datastore,
             instance_id=instance_id,
             project_id=project_id,
-            all_projects=all_projects
+            all_projects=all_projects,
+            cluster_id=cluster_id
         )
         view = views.BackupViews(backups)
         paged = pagination.SimplePaginatedDataView(req.url, 'backups', view,
@@ -81,6 +84,7 @@ class BackupController(wsgi.Controller):
         policy.authorize_on_tenant(context, 'backup:create')
         data = body['backup']
         instance = data.get('instance')
+        cluster = data.get('cluster')
         name = data['name']
         desc = data.get('description')
         parent = data.get('parent_id')
@@ -95,6 +99,14 @@ class BackupController(wsgi.Controller):
         context.notification = notification.DBaaSBackupCreate(
             context, request=req)
 
+        cluster_id = None
+        if not restore_from and cluster:
+            if instance:
+                raise exception.BackupCreationError(
+                    'Give an instance or a cluster, not both.')
+            instance, cluster_id, parent, incremental = self._cluster_member(
+                context, cluster, parent, incremental)
+
         if not restore_from:
             if not instance:
                 raise exception.BackupCreationError('instance is missing.')
@@ -105,14 +117,55 @@ class BackupController(wsgi.Controller):
                     swift_container = backup_strategy.swift_container
 
         with StartNotification(context, name=name, instance_id=instance,
-                               description=desc, parent_id=parent):
+                               description=desc, parent_id=parent,
+                               cluster_id=cluster_id):
             backup = Backup.create(context, instance, name, desc,
                                    parent_id=parent, incremental=incremental,
                                    swift_container=swift_container,
                                    restore_from=restore_from,
-                                   storage_driver=storage_driver)
+                                   storage_driver=storage_driver,
+                                   cluster_id=cluster_id)
 
         return wsgi.Result(views.BackupView(backup).data(), 202)
+
+    @staticmethod
+    def _cluster_member(context, cluster, parent_id, incremental):
+        """The member a backup of the cluster is taken on, and its parent.
+
+        An incremental backup of a cluster continues from the cluster's
+        last completed backup (or the parent given, one of the cluster's),
+        on the member that one was taken on; without any, it is a full
+        backup. One backup of a cluster at a time.
+
+        :returns: (member id, cluster id, parent backup id, incremental)
+        """
+        # Import here to avoid circular imports.
+        from trove.cluster import models as cluster_models
+        cluster = cluster_models.Cluster.load(
+            context, utils.get_id_from_href(cluster))
+        if ((parent_id or incremental) and
+                not utils.supports_incremental_backup(
+                    cluster.ds_version.manager)):
+            raise exception.BackupCreationError(
+                _("Backups of %s cannot be incremental; create a full "
+                  "backup instead.") % cluster.datastore.name)
+        if Backup.running_of_cluster(cluster.id):
+            raise exception.UnprocessableEntity(
+                _("A backup of the cluster is under way."))
+        parent = None
+        if parent_id:
+            parent = Backup.get_by_id(context, parent_id)
+            if parent.cluster_id != cluster.id:
+                raise exception.BadRequest(
+                    _("Backup %s is not a backup of the cluster.")
+                    % parent_id)
+        elif incremental:
+            parent = Backup.last_completed_of_cluster(context, cluster.id)
+        member = cluster.backup_member(parent)
+        # The parent is given by id: the member's own last backup is not
+        # looked up in its place.
+        return (member.id, cluster.id, parent.id if parent else None,
+                False)
 
     def delete(self, req, tenant_id, id):
         LOG.info('Deleting backup for tenant %(tenant_id)s '

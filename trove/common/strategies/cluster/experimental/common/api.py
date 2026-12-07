@@ -18,6 +18,7 @@ property, and the view with every member's role and the cluster's
 endpoint.
 """
 
+import json
 import time
 
 from oslo_log import log as logging
@@ -25,6 +26,7 @@ from oslo_log import log as logging
 from trove.cluster import models as cluster_models
 from trove.cluster.tasks import ClusterTasks
 from trove.common import cfg
+from trove.common import cluster_health
 from trove.common import exception
 from trove.common.i18n import _
 from trove.common import loadbalancer
@@ -33,6 +35,7 @@ from trove.common.strategies.cluster.experimental.common import repair
 from trove.common.strategies.cluster.experimental.common import topology
 from trove.instance.models import DBInstance
 from trove.instance.models import Instance
+from trove.instance.tasks import InstanceTasks
 from trove.quota.quota import check_quotas
 from trove.taskmanager import api as task_api
 
@@ -127,6 +130,12 @@ class HomogeneousCluster(ClusterModeMixin, cluster_models.Cluster):
     """
 
     KEPT_PROPERTIES = ()
+
+    #: The member a backup of the cluster is taken on: 'writer', the
+    #: member that takes the writes (the one whose WAL a PostgreSQL
+    #: backup needs), or 'reader', a member that does not, to spare the
+    #: writer, the writer when no other member is in.
+    BACKUP_FROM = 'reader'
 
     @classmethod
     def _kept_properties(cls, extended_properties):
@@ -285,6 +294,55 @@ class HomogeneousCluster(ClusterModeMixin, cluster_models.Cluster):
 
         return self.__class__(self.context, self.db_info,
                               self.ds, self.ds_version)
+
+    def backup_member(self, parent=None):
+        """The member to take a backup of the cluster on, from the health
+        the task manager last recorded: a member it does not see out,
+        with no task of its own. An incremental backup continues on the
+        member its parent was taken on (its log positions are that
+        member's), and is refused when that member cannot take it.
+        """
+        self.validate_cluster_available()
+        row = self.health
+        status = row.status if row is not None else cluster_health.UNKNOWN
+        if status not in (cluster_health.HEALTHY, cluster_health.DEGRADED):
+            raise exception.BadRequest(
+                _("The cluster is %s: a backup waits until its members "
+                  "are known to be in.") % status)
+        try:
+            detail = json.loads(row.detail or '{}')
+        except ValueError:
+            detail = {}
+        out = set(detail.get('out') or [])
+        writers = set(detail.get('writers') or [])
+        members = sorted(self.db_instances, key=lambda m: m.name)
+        ready = [m for m in members if m.name not in out and
+                 m.task_status == InstanceTasks.NONE]
+
+        def can_take(member):
+            return (member in ready and
+                    (self.BACKUP_FROM != 'writer' or member.name in writers))
+
+        if parent is not None:
+            member = next((m for m in members
+                           if m.id == parent.instance_id), None)
+            if member is None or not can_take(member):
+                raise exception.BadRequest(
+                    _("The last backup of the cluster was taken on a member "
+                      "that cannot take the next one (gone, out, busy or no "
+                      "longer the writer): take a full backup instead."))
+            return member
+
+        in_writers = [m for m in ready if m.name in writers]
+        others = [m for m in ready if m.name not in writers]
+        if self.BACKUP_FROM == 'writer':
+            candidates = in_writers
+        else:
+            candidates = others + in_writers
+        if not candidates:
+            raise exception.BadRequest(
+                _("No member of the cluster can take a backup now."))
+        return candidates[0]
 
     def restart(self):
         self.rolling_restart()

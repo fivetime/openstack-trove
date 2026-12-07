@@ -238,6 +238,66 @@ class BackupCreateTest(trove_testtools.TestCase):
                               self.context, self.instance_id,
                               BACKUP_NAME, BACKUP_DESC)
 
+    @patch.object(api.API, 'get_client', MagicMock(return_value=MagicMock()))
+    def test_create_backup_of_a_cluster_on_its_member(self):
+        # The cluster chose the member: the backup is the cluster's.
+        instance = MagicMock()
+        instance.cluster_id = 'cluster-1'
+        instance.datastore_version = MagicMock()
+        instance.datastore_version.id = 'datastore-id-999'
+        with patch.object(instance_models.BuiltInstance, 'load',
+                          return_value=instance), \
+            patch.multiple(models.Backup,
+                           validate_can_perform_action=DEFAULT,
+                           verify_swift_auth_token=DEFAULT), \
+            patch.object(api.API, 'create_backup',
+                         MagicMock(return_value=None)):
+            bu = models.Backup.create(self.context, self.instance_id,
+                                      BACKUP_NAME, BACKUP_DESC,
+                                      cluster_id='cluster-1')
+            self.created = True
+        db_record = models.DBBackup.find_by(id=bu.id)
+        self.assertEqual('cluster-1', db_record['cluster_id'])
+        self.assertEqual(self.instance_id, db_record['instance_id'])
+
+    def test_create_backup_of_another_clusters_member(self):
+        instance = MagicMock()
+        instance.cluster_id = 'cluster-1'
+        with patch.object(instance_models.BuiltInstance, 'load',
+                          return_value=instance), \
+            patch.object(models.Backup, 'validate_can_perform_action',
+                         return_value=None):
+            self.assertRaises(exception.ClusterInstanceOperationNotSupported,
+                              models.Backup.create,
+                              self.context, self.instance_id,
+                              BACKUP_NAME, BACKUP_DESC,
+                              cluster_id='cluster-2')
+
+    def test_last_completed_and_running_of_a_cluster(self):
+        # Saved one after another: the later, the newer.
+        made = []
+
+        def backup(state, cluster_id):
+            made.append(models.DBBackup.create(
+                name=BACKUP_NAME, description=BACKUP_DESC,
+                tenant_id=self.context.project_id, state=state,
+                instance_id=self.instance_id, cluster_id=cluster_id,
+                deleted=False, size=2.0, location=BACKUP_LOCATION))
+            return made[-1]
+
+        self.addCleanup(lambda: [b.delete() for b in made])
+        old = backup(state.BackupState.COMPLETED, 'cluster-1')
+        new = backup(state.BackupState.COMPLETED, 'cluster-1')
+        backup(state.BackupState.FAILED, 'cluster-1')
+        backup(state.BackupState.COMPLETED, 'cluster-2')
+        self.assertNotEqual(old.id, new.id)
+        self.assertEqual(new.id, models.Backup.last_completed_of_cluster(
+            self.context, 'cluster-1').id)
+        self.assertIsNone(models.Backup.running_of_cluster('cluster-1'))
+        running = backup(state.BackupState.BUILDING, 'cluster-1')
+        self.assertEqual(running.id,
+                         models.Backup.running_of_cluster('cluster-1').id)
+
     @patch('trove.backup.models.LOG')
     def test_create_backup_creation_error(self, mock_logging):
         instance = MagicMock()

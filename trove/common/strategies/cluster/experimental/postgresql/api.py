@@ -77,6 +77,9 @@ class PostgresqlCluster(common_api.HomogeneousCluster):
     MODES = MODES
     DEFAULT_MODE = SYNC
     KEPT_PROPERTIES = (READ_GRACE_KEY,)
+    # The primary archives the WAL a backup and its increments need; a
+    # standby archives none.
+    BACKUP_FROM = 'writer'
 
     @classmethod
     def _validate_mode(cls, extended_properties):

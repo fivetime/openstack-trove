@@ -27,6 +27,7 @@ class BackupView(object):
                 "description": self.backup.description,
                 "locationRef": self.backup.location,
                 "instance_id": self.backup.instance_id,
+                "cluster_id": getattr(self.backup, 'cluster_id', None),
                 "created": self.backup.created,
                 "updated": self.backup.updated,
                 "size": self.backup.size,

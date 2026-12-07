@@ -684,6 +684,9 @@ class DBaaSBackupCreate(DBaaSAPINotification):
     def required_start_traits(self):
         return ['name', 'instance_id', 'description', 'parent_id']
 
+    def optional_start_traits(self):
+        return ['cluster_id']
+
     @abc.abstractmethod
     def required_end_traits(self):
         return ['backup_id']
