@@ -202,6 +202,20 @@ class BaseInstanceTest(trove_testtools.TestCase):
             network_id='user-network')
         self.instance.neutron_client.show_port.assert_called_once_with(
             'user-port')
+        # The file replaces the image's daemon.json: the limit of what
+        # Docker keeps of a container's output is given with it.
+        self.patch_conf_property('docker_log_max_size', '100m')
+        files = self.instance.get_injected_files('mysql', '8.0')
+        self.assertEqual(
+            {
+                'bridge': 'none',
+                'ip-forward': False,
+                'iptables': False,
+                'log-driver': 'json-file',
+                'log-opts': {'max-size': '100m', 'max-file': '5'},
+            },
+            json.loads(files['/etc/docker/daemon.json'])
+        )
 
 
 class DeleteResourcesTest(trove_testtools.TestCase):

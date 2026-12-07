@@ -752,6 +752,17 @@ common_opts = [
                help='Docker bridge network IP.'),
     cfg.ListOpt('docker_insecure_registries', default=[],
                 help='Docker insecure registries for image development.'),
+    cfg.StrOpt('docker_log_max_size', default=None,
+               help="The size at which Docker rotates the file it keeps of "
+                    "a container's output on the guest's root disk (its "
+                    "json-file driver's max-size, as 100m), for the "
+                    "daemon.json Trove gives the guest. Without it Docker "
+                    "keeps the output without a limit: a database server "
+                    "that logs to its container's stderr, as PostgreSQL "
+                    "does, fills the root disk in time."),
+    cfg.IntOpt('docker_log_max_file', default=5, min=1,
+               help="How many rotated files Docker keeps of a container's "
+                    "output, when docker_log_max_size is set."),
     cfg.StrOpt('template_path', default='/etc/trove/templates/',
                help='Path which leads to datastore templates.'),
     cfg.BoolOpt('sql_query_logging', default=False,

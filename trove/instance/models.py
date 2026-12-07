@@ -1217,6 +1217,14 @@ class BaseInstance(SimpleInstance):
             docker_daemon_values["insecure-registries"] = \
                 CONF.docker_insecure_registries
 
+        # The file replaces the image's: what the image would say of the
+        # logs is to be said here.
+        if CONF.docker_log_max_size:
+            docker_daemon_values["log-driver"] = "json-file"
+            docker_daemon_values["log-opts"] = {
+                "max-size": CONF.docker_log_max_size,
+                "max-file": str(CONF.docker_log_max_file)}
+
         if docker_daemon_values:
             files['/etc/docker/daemon.json'] = (
                 json.dumps(docker_daemon_values)
