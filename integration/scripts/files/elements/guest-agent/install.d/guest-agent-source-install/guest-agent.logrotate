@@ -1,5 +1,6 @@
 /var/log/trove/trove-guestagent.log {
     daily
+    maxsize 100M
     rotate 10
     missingok
     notifempty
