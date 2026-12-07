@@ -69,6 +69,13 @@ SLOT_SERVE_TIMEOUT = 60
 # How often a replica without a slot in service looks at the membership
 # (and so tries for a slot).
 SLOT_POKE = 10
+# A look asked for while the cluster has a task finds nothing to say (its
+# members are being made, joined, removed): it is looked at again this
+# often until the task has ended, rather than at the next scan.
+TASK_LOOK_AGAIN = 30
+# The tasks that end by themselves and leave a cluster to look at.
+_NO_LOOK_AFTER = (ClusterTasks.NONE, ClusterTasks.DELETING,
+                  ClusterTasks.RECOVERING_CLUSTER)
 
 _hub = None
 _hub_lock = threading.Lock()
@@ -467,6 +474,14 @@ class RecoveryHub(object):
             LOG.debug("Cluster %s is gone; forgotten.", cluster_id)
             self._forget(cluster_id)
             return
+        if db_cluster.task_status not in _NO_LOOK_AFTER:
+            # Its health is not known before the task has ended (a
+            # cluster just built stayed UNKNOWN until the next scan, up
+            # to cluster_recovery_scan_interval later). The look goes on
+            # all the same: the repair follows a replacement under way,
+            # which holds the cluster's task.
+            self.request_look(cluster_id, 'its task is under way',
+                              delay=TASK_LOOK_AGAIN)
         recovery = self._recovery_of(db_cluster)
         if recovery is not None:
             recovery.check_now(self.context, db_cluster, reason)

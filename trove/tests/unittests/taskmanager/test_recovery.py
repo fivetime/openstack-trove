@@ -202,7 +202,8 @@ class HubTest(trove_testtools.TestCase):
     @mock.patch.object(recovery.DBCluster, 'find_by')
     def test_a_look_runs_the_recovery_and_looks_again_while_watching(
             self, find_by):
-        db_cluster = mock.Mock(id='c1', datastore_version_id='v1')
+        db_cluster = mock.Mock(id='c1', datastore_version_id='v1',
+                               task_status=ClusterTasks.NONE)
         find_by.return_value = db_cluster
         rec = mock.Mock()
         rec.look_again_in.return_value = 30
@@ -220,6 +221,40 @@ class HubTest(trove_testtools.TestCase):
         self.hub.pending.clear()
         self.hub._look('c1', 'event')
         self.assertEqual({}, self.hub.pending)
+
+    @mock.patch.object(recovery.DBCluster, 'find_by')
+    def test_a_cluster_with_a_task_is_looked_at_again_until_it_ended(
+            self, find_by):
+        db_cluster = mock.Mock(id='c1', datastore_version_id='v1',
+                               task_status=ClusterTasks.GROWING_CLUSTER)
+        find_by.return_value = db_cluster
+        rec = mock.Mock()
+        rec.still_watching.return_value = False
+        self.hub.cluster_manager['c1'] = 'redis'
+        self.hub.recoveries['redis'] = rec
+        # A member reported while the cluster was being grown: nothing
+        # to say of its health yet, and not left to the next scan.
+        self.hub._look('c1', 'event')
+        self.assertEqual(
+            {'c1': (self.now + recovery.TASK_LOOK_AGAIN,
+                    'its task is under way')}, self.hub.pending)
+        # The look goes on as before: the repair follows a replacement
+        # under way, which holds the cluster's task.
+        self.hub.repair.check_now.assert_called_once()
+        # The task ended: the look it was waiting for, and no other.
+        self.hub.pending.clear()
+        db_cluster.task_status = ClusterTasks.NONE
+        self.hub._look('c1', 'its task is under way')
+        rec.check_now.assert_called_with('ctx', db_cluster,
+                                         'its task is under way')
+        self.assertEqual({}, self.hub.pending)
+        # A cluster being deleted, or recovered (its recovery follows
+        # that by itself), is not waited for.
+        for task in (ClusterTasks.DELETING,
+                     ClusterTasks.RECOVERING_CLUSTER):
+            db_cluster.task_status = task
+            self.hub._look('c1', 'event')
+            self.assertEqual({}, self.hub.pending)
 
     @mock.patch.object(recovery.datastore_models.DatastoreVersion,
                        'load_by_uuid')
