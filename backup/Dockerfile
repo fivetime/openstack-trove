@@ -1,4 +1,9 @@
 ARG BASE_OS_VERSION=24.04
+# The docker client starts the tools of the datastore in their own image,
+# when the guest agent gives one (backup_tool_image).
+ARG DOCKER_CLI_IMAGE=docker:29-cli
+FROM $DOCKER_CLI_IMAGE AS docker-cli
+
 FROM quay.io/openstack.trove/ubuntu:$BASE_OS_VERSION
 LABEL maintainer="Trove Project (https://launchpad.net/trove)"
 
@@ -25,6 +30,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/trove-backup-venv \
     && /opt/trove-backup-venv/bin/pip3  --no-cache-dir install -U -r requirements.txt
+
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 
 ENV PATH=/opt/trove-backup-venv/bin:$PATH
 

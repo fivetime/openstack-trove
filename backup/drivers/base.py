@@ -24,6 +24,13 @@ CONF = cfg.CONF
 LOG = logging.getLogger(__name__)
 
 
+def tool_image():
+    """The image the tools of the datastore run in, None when they run
+    here. The option belongs to the backup program, not to the drivers.
+    """
+    return getattr(CONF, 'tool_image', None)
+
+
 class BaseRunner(object):
     """Base class for Backup Strategy implementations."""
 
@@ -37,6 +44,7 @@ class BaseRunner(object):
 
     def __init__(self, *args, **kwargs):
         self.process = None
+        self._producer = None
         self.pid = None
         self.base_filename = kwargs.get('filename')
         self.storage = kwargs.pop('storage', None)
@@ -114,21 +122,52 @@ class BaseRunner(object):
     def encrypt_manifest(self):
         return '.enc' if self.encrypt_key else ''
 
+    # Whether the backup command is a tool of the datastore, which runs in
+    # the tool image when there is one, or an ordinary command (tar).
+    backup_uses_tool = True
+
+    def tool_command(self, command, stdin=False):
+        """The command as arguments to run, in a container of the tool
+        image when one is given.
+
+        The container shares the network and the volumes of this one, so
+        the tool reaches the database and the files as it would here.
+        """
+        args = command.split()
+        image = tool_image()
+        if not image:
+            return args
+        docker = ['docker', 'run', '--rm', '--network=host', '--user=0:0',
+                  f'--entrypoint={args[0]}']
+        if stdin:
+            docker.append('--interactive')
+        docker += [f'--volume={volume}'
+                   for volume in getattr(CONF, 'tool_volume', None) or []]
+        return docker + [image] + args[1:]
+
+    def _backup_command(self):
+        if self.backup_uses_tool:
+            return self.tool_command(self.command)
+        return self.command.split()
+
     def _run(self):
         """Running backup cmd"""
-        LOG.info("Running backup cmd: %s", self.command)
+        command = self._backup_command()
+        LOG.info("Running backup cmd: %s", command)
         with open(self.backup_log, "w+") as fp:
             if not self._gzip:
-                self.process = subprocess.Popen(self.command.split(),
+                self.process = subprocess.Popen(command,
                                                 shell=False,
                                                 stdout=subprocess.PIPE,
                                                 stderr=fp,
                                                 preexec_fn=os.setsid)
+                self._producer = self.process
             else:
-                bkup_process = subprocess.Popen(self.command.split(),
+                bkup_process = subprocess.Popen(command,
                                                 shell=False,
                                                 stdout=subprocess.PIPE,
                                                 stderr=fp)
+                self._producer = bkup_process
                 self.process = subprocess.Popen(["gzip"], shell=False,
                                                 stdin=bkup_process.stdout,
                                                 stdout=subprocess.PIPE,
@@ -144,6 +183,11 @@ class BaseRunner(object):
 
     def __exit__(self, exc_type, exc_value, traceback):
         """Clean up everything."""
+        if exc_type is None and tool_image():
+            # The stream has ended; the docker client still passes on
+            # what the tool writes last on its standard error, which the
+            # checks of its log read.
+            self._wait_for_producer()
         if getattr(self, 'process', None):
             try:
                 # Send a sigterm to the session leader, so that all
@@ -166,6 +210,16 @@ class BaseRunner(object):
         self.post_backup()
 
         return True
+
+    def _wait_for_producer(self, timeout=300):
+        producer = getattr(self, '_producer', None)
+        if producer is None:
+            return
+        try:
+            producer.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            LOG.warning('The backup command did not exit %s seconds after '
+                        'its output ended', timeout)
 
     def read(self, chunk_size):
         return self.process.stdout.read(chunk_size)
@@ -205,7 +259,8 @@ class BaseRunner(object):
         content_length = 0
         if not re.match(r'.*.gz', location) or not self._gzip:
             LOG.info('gz processor without gz file or with gzip disabled')
-            self.process = subprocess.Popen(command.split(), shell=False,
+            self.process = subprocess.Popen(self.restore_args(command),
+                                            shell=False,
                                             stdin=subprocess.PIPE,
                                             stdout=subprocess.PIPE,
                                             stderr=subprocess.PIPE)
@@ -219,7 +274,8 @@ class BaseRunner(object):
                                       stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE)
-            self.process = subprocess.Popen(command.split(), shell=False,
+            self.process = subprocess.Popen(self.restore_args(command),
+                                            shell=False,
                                             stdin=gunzip.stdout,
                                             stdout=subprocess.PIPE,
                                             stderr=subprocess.PIPE)
@@ -241,6 +297,15 @@ class BaseRunner(object):
             raise Exception()
 
         return content_length
+
+    # Whether the restore commands are tools of the datastore, as the
+    # backup command can be.
+    restore_uses_tool = True
+
+    def restore_args(self, command):
+        if self.restore_uses_tool:
+            return self.tool_command(command, stdin=True)
+        return command.split()
 
     def run_restore(self):
         return self.unpack(self.location, self.checksum, self.restore_command)

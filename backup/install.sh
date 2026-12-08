@@ -13,7 +13,7 @@ usage() {
 	echo "Usage : $(basename $0) [--datastore datastore] [--datastore-version datastore-version]"
 	echo ""
 	echo " Command parameters:"
-	echo "  'datastore' is the datastore. The options are: 'mariadb', 'mysql', 'postgresql', 'keydb', 'valkey', 'redis', 'percona', 'pxc', 'mongodb', 'cassandra', 'couchdb', 'couchbase', 'vertica', 'db2'"
+	echo "  'datastore' is the datastore. The options are: 'mariadb', 'mysql', 'postgresql', 'keydb', 'valkey', 'redis', 'percona', 'pxc', 'mongodb', 'cassandra', 'couchdb', 'couchbase', 'vertica', 'db2', 'none'"
 	echo "  'datastore-version' is the datastore version of the datastore."
 	echo ""
 	exit 1
@@ -62,6 +62,13 @@ else
 		fi
 		shift
 	done
+fi
+
+# "none": no tool of any datastore, for the guest agents that run the tools
+# in an image of their own (backup_tool_image) and for the datastores whose
+# backups are files (tar). One such image serves every version.
+if [ "${OPT_DATASTORE}" = "none" ]; then
+	exit 0
 fi
 
 # Percona Server and Percona XtraDB Cluster are backed up with the same

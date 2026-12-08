@@ -19,6 +19,7 @@ from oslo_config import cfg
 from oslo_log import log as logging
 import semantic_version
 
+from backup.drivers import base
 from backup.drivers import mysql_base
 
 LOG = logging.getLogger(__name__)
@@ -75,7 +76,8 @@ class XtraBackup(mysql_base.MySQLBaseRunner):
     def post_restore(self):
         """Prepare after data restore."""
         LOG.info("Running prepare command: %s.", self.prepare_command)
-        stdout, stderr = processutils.execute(*self.prepare_command.split())
+        stdout, stderr = processutils.execute(
+            *self.tool_command(self.prepare_command))
         LOG.info("The command: %s : stdout: %s, stderr: %s",
                  self.prepare_command, stdout, stderr)
         LOG.info("Checking prepare log")
@@ -106,8 +108,15 @@ class XtraBackupIncremental(XtraBackup):
     # NOTE: Since 8.0.27, xtrabackup enables strict mode by default.
     @property
     def add_incremental_opts(self) -> bool:
-        with open('/opt/xtrabackup.version', 'r') as file:
-            version = file.read()
+        if base.tool_image():
+            # The version file is the backup image's, which then has no
+            # xtrabackup: "xtrabackup version 8.4.0-8 based on ..."
+            _, err = processutils.execute(
+                *self.tool_command('xtrabackup --version'))
+            version = re.search(r'version (\S+)', err).group(1)
+        else:
+            with open('/opt/xtrabackup.version', 'r') as file:
+                version = file.read()
         LOG.info('xtrabackup parsed version: %s', version)
         xbackup_version = semantic_version.Version.coerce(version)
         strict_mode_version = semantic_version.Version("8.0.27")

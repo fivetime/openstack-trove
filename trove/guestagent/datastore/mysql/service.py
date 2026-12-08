@@ -112,7 +112,9 @@ class MySqlApp(service.BaseMySqlApp):
         **deprecated**: this function is for backward compatibility.
         """
         image = cfg.get_configuration_property('backup_docker_image')
-        if not self._image_has_tag(image):
+        if (not self._image_has_tag(image) or
+                cfg.get_configuration_property('backup_tool_image')):
+            # A backup image without the tools serves every version.
             return super().get_backup_image()
         else:
             name, tag = image.rsplit(':', 1)

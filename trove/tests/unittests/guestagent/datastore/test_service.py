@@ -98,6 +98,78 @@ class TestService(trove_testtools.TestCase):
         image = self.mysql_app.get_backup_image()
         self.assertEqual(image, "example.domain/repo/mysql:5.7")
 
+    def test_mysql_backup_image_with_tag_and_tool_image(self):
+        # The image without the tools serves every version as it is.
+        self.patch_datastore_manager('mysql')
+        CONF.set_override('backup_docker_image',
+                          'example.domain/repo/db-backup:1.1.0', 'mysql')
+        CONF.set_override('backup_tool_image',
+                          'example.domain/repo/percona-xtrabackup', 'mysql')
+        self.patch_conf_property('datastore_version', '8.4')
+        self.mysql_app.docker_client.images.get_registry_data.return_value \
+            .image_name = 'example.domain/repo/db-backup:1.1.0'
+        image = self.mysql_app.get_backup_image()
+        self.assertEqual('example.domain/repo/db-backup:1.1.0', image)
+
+    def test_no_backup_tool_image(self):
+        self.patch_datastore_manager('mariadb')
+        self.assertIsNone(self.app.get_backup_tool_image())
+        volumes = {'/var/lib/mysql': {'bind': '/var/lib/mysql',
+                                      'mode': 'rw'}}
+        self.assertEqual(('', volumes), self.app.backup_tool_params(volumes))
+
+    def test_no_backup_tool_image_option(self):
+        # Datastores whose backups are files have no such option.
+        self.patch_datastore_manager('redis')
+        self.assertIsNone(self.app.get_backup_tool_image())
+
+    @mock.patch.object(docker_util, 'get_image_registry')
+    def test_backup_tool_image_of_the_major_version(
+            self, mock_get_image_registry):
+        found = mock.Mock(image_name='example.domain/repo/mariadb:11')
+        mock_get_image_registry.side_effect = [None, found]
+        self.patch_datastore_manager('mariadb')
+        CONF.set_override('backup_tool_image',
+                          'example.domain/repo/mariadb', 'mariadb')
+        self.patch_conf_property('datastore_version', '11.8')
+
+        self.assertEqual('example.domain/repo/mariadb:11',
+                         self.app.get_backup_tool_image())
+        self.assertEqual(
+            [mock.call(self.app.docker_client,
+                       'example.domain/repo/mariadb:11.8'),
+             mock.call(self.app.docker_client,
+                       'example.domain/repo/mariadb:11')],
+            mock_get_image_registry.call_args_list)
+
+    @mock.patch.object(docker_util, 'ensure_image')
+    @mock.patch.object(docker_util, 'get_image_registry')
+    def test_backup_tool_params(self, mock_get_image_registry,
+                                mock_ensure_image):
+        mock_get_image_registry.return_value = mock.Mock(
+            image_name='example.domain/repo/mariadb:11.8')
+        self.patch_datastore_manager('mariadb')
+        CONF.set_override('backup_tool_image',
+                          'example.domain/repo/mariadb', 'mariadb')
+        self.patch_conf_property('datastore_version', '11.8')
+        volumes = {
+            '/etc/mysql': {'bind': '/etc/mysql', 'mode': 'ro'},
+            '/var/lib/mysql': {'bind': '/var/lib/mysql', 'mode': 'rw'},
+        }
+
+        args, backup_volumes = self.app.backup_tool_params(volumes)
+
+        self.assertEqual(
+            '--tool-image=example.domain/repo/mariadb:11.8 '
+            '--tool-volume=/etc/mysql:/etc/mysql:ro '
+            '--tool-volume=/var/lib/mysql:/var/lib/mysql:rw', args)
+        self.assertEqual(
+            {'bind': '/var/run/docker.sock', 'mode': 'rw'},
+            backup_volumes.pop('/var/run/docker.sock'))
+        self.assertEqual(volumes, backup_volumes)
+        mock_ensure_image.assert_called_once_with(
+            self.app.docker_client, 'example.domain/repo/mariadb:11.8')
+
     def test_image_has_tag(self):
         fake_values = [
             "example.domain:5000/repo/image_name:tag",

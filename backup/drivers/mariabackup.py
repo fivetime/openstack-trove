@@ -53,7 +53,8 @@ class MariaBackup(mysql_base.MySQLBaseRunner):
     def post_restore(self):
         """Prepare after data restore."""
         LOG.info("Running prepare command: %s.", self.prepare_command)
-        stdout, stderr = processutils.execute(*self.prepare_command.split())
+        stdout, stderr = processutils.execute(
+            *self.tool_command(self.prepare_command))
         LOG.info("The command: %s : stdout: %s, stderr: %s",
                  self.prepare_command, stdout, stderr)
         LOG.info("Checking prepare log")

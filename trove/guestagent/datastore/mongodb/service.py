@@ -676,11 +676,13 @@ class MongoDBApp(service.BaseDbApp):
             command = (f"{command} "
                        f"--backup-encryption-key={CONF.backup_aes_cbc_key}")
 
+        tool_args, volumes = self.backup_tool_params(self._backup_volumes())
+        command = f'{command} {tool_args}'
         LOG.info('Starting to restore backup %s, command: %s', backup_id,
                  command)
         output, ret = docker_util.run_container(
             self.docker_client, image, name,
-            volumes=self._backup_volumes(), command=command)
+            volumes=volumes, command=command)
         result = output[-1]
         if not ret:
             msg = f'Failed to run restore container, error: {result}'

@@ -783,6 +783,8 @@ class BaseMySqlApp(service.BaseDbApp):
         utils.clean_out(restore_location)
 
         # Start to run restore inside a separate docker container
+        tool_args, volumes = self.backup_tool_params(volumes)
+        command = f'{command} {tool_args}'
         LOG.info('Starting to restore backup %s, command: %s', backup_id,
                  command)
         output, ret = docker_util.run_container(

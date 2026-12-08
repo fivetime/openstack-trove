@@ -97,7 +97,8 @@ class MySQLBaseRunner(base.BaseRunner):
         prepare_cmd = self.incremental_prepare_cmd(incremental_dir)
 
         LOG.info("Running restore prepare command: %s.", prepare_cmd)
-        stdout, stderr = processutils.execute(*prepare_cmd.split())
+        stdout, stderr = processutils.execute(
+            *self.tool_command(prepare_cmd))
         LOG.info("The command: %s, stdout: %s, stderr: %s",
                  prepare_cmd, stdout, stderr)
 

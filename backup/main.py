@@ -83,6 +83,17 @@ cli_opts = [
              'checksum or not. '
     ),
     cfg.StrOpt('pg-wal-archive-dir'),
+    cfg.StrOpt(
+        'tool-image',
+        help='The image to run the tools of the datastore in, a container '
+             'per command, instead of running them here.'
+    ),
+    cfg.MultiStrOpt(
+        'tool-volume',
+        default=[],
+        help='A volume of the tool containers, host-path:path:mode; the '
+             'volumes of this container, for the tools to see what it sees.'
+    ),
 ]
 
 driver_mapping = {

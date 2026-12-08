@@ -862,6 +862,28 @@ common_opts = [
 mysql_group = cfg.OptGroup(
     'mysql', title='MySQL options',
     help="Oslo option group designed for MySQL datastore")
+
+
+def _backup_tool_image_opt(sample):
+    """Where the backup container finds the datastore's own backup tools.
+
+    The backup image then carries no tool of the datastore (one image
+    serves every version), and runs the tools in containers of this image.
+    """
+    return cfg.StrOpt(
+        'backup_tool_image',
+        sample_default=sample,
+        help='The docker image the backup and restore tools of the '
+             'datastore (mariadb-backup, xtrabackup, pg_basebackup, '
+             'mongodump) run in, a container per command started by the '
+             'backup container, which then needs no tool of the datastore. '
+             'Without a tag the datastore version is the tag, or failing '
+             'that its major version, as for backup_docker_image. The '
+             'database image itself serves where it has the tools. Unset, '
+             'the tools run in the backup container, from '
+             'backup_docker_image.')
+
+
 mysql_opts = [
     cfg.StrOpt('database_service_uname', default='database',
                help='The name of database service user.'),
@@ -940,6 +962,7 @@ mysql_opts = [
              'your-registry/your-repo/db-backup-mysql:5.7 is used for mysql'
              'datastore with version 5.7'
     ),
+    _backup_tool_image_opt('your-registry/your-repo/percona-xtrabackup'),
 ]
 
 # Percona
@@ -1847,6 +1870,7 @@ mongodb_opts = [
              'your-registry/your-repo/db-backup-mongodb:8.2 is used for '
              'mongodb datastore with version 8.2'
     ),
+    _backup_tool_image_opt('your-registry/your-repo/mongo'),
 ]
 mongodb_opts = _with_cluster_watch(mongodb_opts, probe_timeout=10)
 
@@ -1878,6 +1902,7 @@ postgresql_opts = [
              'your-registry/your-repo/db-backup-postgresql:12 is used for'
              'postgresql datastore with version 12'
     ),
+    _backup_tool_image_opt('your-registry/your-repo/postgres'),
     cfg.BoolOpt('icmp', default=False,
                 help='Whether to permit ICMP.',
                 deprecated_for_removal=True),
@@ -2364,6 +2389,7 @@ mariadb_opts = [
              'your-registry/your-repo/db-backup-mariadb:10.3 is used for '
              'mariadb datastore with version 10.3'
     ),
+    _backup_tool_image_opt('your-registry/your-repo/mariadb'),
     cfg.BoolOpt(
         'docker_privileged', default=False,
         help='Whether the database server runs in a privileged container. '

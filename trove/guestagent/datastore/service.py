@@ -35,6 +35,8 @@ from trove.instance import service_status
 
 LOG = logging.getLogger(__name__)
 CONF = cfg.CONF
+# The backup container starts the tools of the datastore through it.
+DOCKER_SOCKET = '/var/run/docker.sock'
 BACKUP_LOG_RE = re.compile(r'.*Backup successfully, checksum: '
                            r'(?P<checksum>.*), location: (?P<location>.*)')
 
@@ -467,6 +469,13 @@ class BaseDbApp(object):
                 "configuration file."
             )
             raise exception.TroveError("Backup image was not defined")
+        return self._find_versioned_image(image, ds_version)
+
+    def _find_versioned_image(self, image, ds_version):
+        """The image as configured, tagged with the datastore version when
+        it has no tag, or with fewer parts of it where the registry has no
+        such tag.
+        """
         if not self._image_has_tag(image):
             image = (f'{image}:latest' if not ds_version else
                      f'{image}:{ds_version}')
@@ -478,16 +487,51 @@ class BaseDbApp(object):
             #       datastore. Ie, mariadb 10.11.9 datastore can have backup
             #       image tagged as 10.11.
             LOG.warning(f"Image {image} was not found in registry")
-            image_tag = image.split(':')[-1]
+            name, image_tag = image.rsplit(':', 1)
             tag_version = image_tag.split('.')
             # NOTE: In case we're having a "latest" tag or already reach major
             #       version with iteration, we exit with error.
             if len(tag_version) == 1:
                 raise exception.TroveError(
                     'No backup image found with expected tags')
-            return self.get_backup_image('.'.join(tag_version[:-1]))
+            return self._find_versioned_image(
+                name, '.'.join(tag_version[:-1]))
 
         return registry.image_name
+
+    def get_backup_tool_image(self):
+        """The image the backup tools of the datastore run in, or None
+        when they run in the backup container.
+        """
+        try:
+            image = cfg.get_configuration_property('backup_tool_image')
+        except cfg.NoSuchOptError:
+            return None
+        if not image:
+            return None
+        return self._find_versioned_image(image, CONF.datastore_version)
+
+    def backup_tool_params(self, volumes):
+        """What the backup container needs to run the tools of the datastore
+        in containers of their own: the arguments of the backup program, and
+        the docker socket among its volumes. The tools see what it sees.
+
+        :returns: (arguments, volumes), with no arguments and the volumes
+                  as they are when the tools run in the backup container.
+        """
+        image = self.get_backup_tool_image()
+        if not image:
+            return '', volumes
+        # Pulled now: a pull by the docker client in the backup container
+        # would write its progress into the log the backup checks.
+        docker_util.ensure_image(self.docker_client, image)
+        args = [f'--tool-image={image}']
+        for host_path, bind in volumes.items():
+            args.append(f'--tool-volume={host_path}:{bind["bind"]}:'
+                        f'{bind.get("mode", "rw")}')
+        volumes = dict(volumes)
+        volumes[DOCKER_SOCKET] = {'bind': DOCKER_SOCKET, 'mode': 'rw'}
+        return ' '.join(args), volumes
 
     def get_backup_strategy(self):
         return cfg.get_configuration_property('backup_strategy')
@@ -585,11 +629,13 @@ class BaseDbApp(object):
         # Start to run backup inside a separate docker container
         try:
             image = self.get_backup_image()
+            tool_args, volumes = self.backup_tool_params(volumes_mapping)
+            command = f'{command} {tool_args}'
             LOG.info(f'Starting to create backup {backup_id}, '
                      f'command: {command}')
             output, ret = docker_util.run_container(
                 self.docker_client, image, name,
-                volumes=volumes_mapping, command=command)
+                volumes=volumes, command=command)
             result = output[-1]
             if not ret:
                 msg = f'Failed to run backup container, error: {result}'

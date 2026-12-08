@@ -25,6 +25,8 @@ LOG = logging.getLogger(__name__)
 
 class PgBasebackup(base.BaseRunner):
     _is_read_only = None
+    # The backup is in tar format: tar restores it, here.
+    restore_uses_tool = False
 
     def __init__(self, *args, **kwargs):
         self.backup_log = '/tmp/pgbackup.log'
@@ -209,6 +211,9 @@ class PgBasebackupIncremental(PgBasebackup):
     is effectively to replay the WAL entries to a designated point in time.
     All that is required is the most recent base backup, and all WAL files
     """
+
+    # tar archives the WAL files, here.
+    backup_uses_tool = False
 
     def __init__(self, *args, **kwargs):
         self.parent_location = kwargs.pop('parent_location', '')

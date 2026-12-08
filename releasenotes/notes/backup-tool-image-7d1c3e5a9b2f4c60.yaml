@@ -1,0 +1,17 @@
+---
+features:
+  - |
+    MySQL, Percona Server, Percona XtraDB Cluster, MariaDB, PostgreSQL and
+    MongoDB have a new guest agent option, ``backup_tool_image``: the image
+    the backup and restore tools of the datastore (``mariadb-backup``,
+    ``xtrabackup``, ``pg_basebackup``, ``mongodump``) run in, a container
+    per command that the backup container starts through the docker socket
+    of the guest. The backup image then needs no tool of the datastore, so
+    one image serves every version, and the tools are those of the server:
+    the database image itself has them for MariaDB, PostgreSQL and MongoDB,
+    and Percona's ``percona-xtrabackup`` image for MySQL and the Percona
+    datastores. Without a tag the datastore version is the tag, as for
+    ``backup_docker_image``. The option is unset by default, and the tools
+    run in the backup container as before. The backup image now carries
+    the docker client, and ``backup/install.sh --datastore none`` builds
+    one without the tools of any datastore.
