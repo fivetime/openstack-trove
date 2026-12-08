@@ -162,6 +162,56 @@ class TestDatastoreVersionController(trove_testtools.TestCase):
         self.assertEqual(ver_name, new_ver.version)
 
     @patch.object(clients, 'create_glance_client')
+    def test_create_loads_the_parameters_of_the_manager(self, mock_client):
+        ver_name = self.random_name('dsversion')
+        body = {
+            "version": {
+                "datastore_name": self.ds_name,
+                "name": ver_name,
+                "datastore_manager": "mariadb",
+                "image": self.random_uuid(),
+                "active": True,
+                "version": "11.8"
+            }
+        }
+        self.version_controller.create(MagicMock(), body, mock.ANY)
+
+        new_ver = models.DatastoreVersion.load(self.ds, ver_name,
+                                               version="11.8")
+        names = [param.name for param in config_models.
+                 DatastoreConfigurationParameters.load_parameters(
+                     new_ver.id)]
+        self.assertIn('max_connections', names)
+
+    @patch.object(clients, 'create_glance_client')
+    def test_create_for_a_manager_without_parameters(self, mock_client):
+        ver_name = self.random_name('dsversion')
+        body = {
+            "version": {
+                "datastore_name": self.ds_name,
+                "name": ver_name,
+                "datastore_manager": "couchdb",
+                "image": self.random_uuid(),
+                "active": True
+            }
+        }
+        output = self.version_controller.create(MagicMock(), body, mock.ANY)
+        self.assertEqual(202, output.status)
+
+        new_ver = models.DatastoreVersion.load(self.ds, ver_name)
+        self.assertEqual([], list(config_models.
+                                  DatastoreConfigurationParameters.
+                                  load_parameters(new_ver.id)))
+
+    def test_the_parameters_of_a_major_version(self):
+        path = config_models.default_configuration_parameters_file(
+            'postgresql', '19.1')
+        self.assertTrue(path.endswith('postgresql/19/validation-rules.json'))
+        path = config_models.default_configuration_parameters_file(
+            'postgresql', '17')
+        self.assertTrue(path.endswith('postgresql/validation-rules.json'))
+
+    @patch.object(clients, 'create_glance_client')
     def test_create_same_version_number(self, mock_glance_client):
         image_id = self.random_uuid()
         ver_name = self.random_name('dsversion')

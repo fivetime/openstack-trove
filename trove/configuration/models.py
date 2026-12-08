@@ -14,6 +14,7 @@
 #    under the License.
 
 import json
+import os
 
 from oslo_log import log as logging
 
@@ -377,6 +378,53 @@ def load_datastore_configuration_parameters(datastore, datastore_version,
                 param.get('max'),
                 param.get('min'),
             )
+
+
+def default_configuration_parameters_file(manager, version_number):
+    """The parameters Trove ships for a manager, or None.
+
+    Those of the major version when there are some (a version that removed
+    parameters), as the configuration templates are looked up.
+    """
+    templates = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                             'templates', manager)
+    major = str(version_number or '').split('.')[0]
+    paths = [os.path.join(templates, 'validation-rules.json')]
+    if major:
+        paths.insert(0, os.path.join(templates, major,
+                                     'validation-rules.json'))
+    for path in paths:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def load_default_configuration_parameters(datastore_version):
+    """Give a datastore version the parameters Trove ships for its manager.
+
+    Returns how many there are.
+    """
+    path = default_configuration_parameters_file(
+        datastore_version.manager, datastore_version.version)
+    if path is None:
+        return 0
+    with open(path) as f:
+        params = json.load(f)['configuration-parameters']
+
+    def _bound(value):
+        # The columns are strings; a bound can be past a 64 bit integer.
+        return None if value is None else str(value)
+
+    for param in params:
+        create_or_update_datastore_configuration_parameter(
+            param['name'],
+            datastore_version.id,
+            param['restart_required'],
+            param['type'],
+            _bound(param.get('max')),
+            _bound(param.get('min')),
+        )
+    return len(params)
 
 
 def remove_datastore_configuration_parameters(datastore, datastore_version,

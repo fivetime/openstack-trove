@@ -87,6 +87,14 @@ class DatastoreVersionController(wsgi.Controller):
                 manager, image_id, image_tags,
                 packages, active, registry_ext, repl_strategy,
                 version=version_str)
+            # A version without parameters takes no configuration group.
+            loaded = config_model.load_default_configuration_parameters(
+                models.DatastoreVersion.load(datastore, version_name,
+                                             version=version_str))
+            LOG.info("Datastore version %(version)s of %(datastore)s has "
+                     "%(count)d configuration parameters",
+                     {'version': version_name, 'datastore': datastore_name,
+                      'count': loaded})
 
         if default:
             models.update_datastore(datastore.name, version_name)
