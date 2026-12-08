@@ -61,3 +61,18 @@ class TestMariaDBReservedUsers(trove_testtools.TestCase):
                       cfg.get_ignored_users(datastore_manager='mariadb'))
         self.assertNotIn('healthcheck',
                          cfg.get_ignored_users(datastore_manager='mysql'))
+
+
+class TestMariaDBReservedDatabases(trove_testtools.TestCase):
+
+    def test_the_sys_schema_is_reserved(self):
+        # MariaDB installs the sys schema (10.6 on) as MySQL does; it is the
+        # server's, not the tenant's, and was only hidden while the API
+        # used the MySQL list for every instance.
+        self.assertIn('sys',
+                      cfg.get_ignored_dbs(datastore_manager='mariadb'))
+
+    def test_the_same_system_schemas_as_mysql(self):
+        self.assertEqual(
+            sorted(cfg.get_ignored_dbs(datastore_manager='mysql')),
+            sorted(cfg.get_ignored_dbs(datastore_manager='mariadb')))

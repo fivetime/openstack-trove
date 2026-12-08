@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    The ``sys`` schema of MariaDB is no longer listed among the databases of
+    an instance, and cannot be created or deleted through the API, as with
+    MySQL: ``[mariadb] ignore_dbs`` has it by default. It was only hidden as
+    long as the API filtered every instance with the MySQL list.
