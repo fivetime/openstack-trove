@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    A backup no longer asks the registry about its images when they are on
+    the guest already, or when the backup image is named by its digest.
+    Before, the guest asked about the backup image and the tool image before
+    every backup, so that a registry that was down failed every backup, the
+    images being there all along. The registry is still asked about an
+    image that is not there, for a tag of fewer parts of the datastore
+    version where it has no such tag.

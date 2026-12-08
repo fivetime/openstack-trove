@@ -475,11 +475,20 @@ class BaseDbApp(object):
         """The image as configured, tagged with the datastore version when
         it has no tag, or with fewer parts of it where the registry has no
         such tag.
+
+        The registry is asked only about an image that is not here and not
+        named by its digest: a backup does not need the registry up when
+        its images are here (the tool image of MariaDB, PostgreSQL and
+        MongoDB is the database image itself).
         """
+        if '@' in image:
+            return image
         if not self._image_has_tag(image):
             image = (f'{image}:latest' if not ds_version else
                      f'{image}:{ds_version}')
 
+        if docker_util.image_is_here(self.docker_client, image):
+            return image
         registry = docker_util.get_image_registry(self.docker_client, image)
         if not registry:
             # NOTE: When image is not found, we want to attempt finding

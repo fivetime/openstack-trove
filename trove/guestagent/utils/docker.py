@@ -123,6 +123,18 @@ def pull_image(client, image, attempts=PULL_ATTEMPTS, wait=PULL_WAIT):
             wait *= 2
 
 
+def image_is_here(client, image):
+    """Whether the image is here, without asking its registry."""
+    try:
+        if isinstance(client, docker.DockerClient):
+            client.images.get(image)
+        else:
+            client.inspect_image(image)
+    except derros.ImageNotFound:
+        return False
+    return True
+
+
 def ensure_image(client, image):
     """The image, pulled when it is not here: a container started from an
     image that is here needs no registry.

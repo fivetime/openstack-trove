@@ -13,6 +13,8 @@
 #    limitations under the License.
 from unittest import mock
 
+import docker
+
 from trove.common import cfg
 from trove.common import exception
 from trove.guestagent.datastore.mariadb import service
@@ -45,10 +47,13 @@ class TestBaseDbStatus(trove_testtools.TestCase):
 class TestService(trove_testtools.TestCase):
     def setUp(self):
         super(TestService, self).setUp()
-        _docker_client = mock.MagicMock()
+        _docker_client = mock.MagicMock(spec=docker.DockerClient)
+        # No image is here unless a test says so: the registry is asked.
+        _docker_client.images.get.side_effect = (
+            docker.errors.ImageNotFound('not here'))
         status = mock.MagicMock()
-        self.app = service.MariaDBApp(_docker_client, status)
-        self.mysql_app = mysql_service.MySqlApp(_docker_client, status)
+        self.app = service.MariaDBApp(status, _docker_client)
+        self.mysql_app = mysql_service.MySqlApp(status, _docker_client)
 
     def test_get_backup_image_not_defined(self):
         self.patch_datastore_manager('mariadb')
@@ -169,6 +174,70 @@ class TestService(trove_testtools.TestCase):
         self.assertEqual(volumes, backup_volumes)
         mock_ensure_image.assert_called_once_with(
             self.app.docker_client, 'example.domain/repo/mariadb:11.8')
+
+    @mock.patch.object(docker_util, 'get_image_registry')
+    def test_a_backup_image_by_digest_is_not_looked_up(
+            self, mock_get_image_registry):
+        # A digest names one image: there is no tag to fall back from.
+        image = 'example.domain/repo/db-backup@sha256:' + 'a' * 64
+        self.patch_datastore_manager('mariadb')
+        CONF.set_override('backup_docker_image', image, 'mariadb')
+        self.patch_conf_property('datastore_version', '11.4')
+
+        self.assertEqual(image, self.app.get_backup_image())
+        mock_get_image_registry.assert_not_called()
+
+    @mock.patch.object(docker_util, 'get_image_registry')
+    def test_a_tool_image_here_is_not_looked_up(
+            self, mock_get_image_registry):
+        # The database image the container runs is the tool image of
+        # MariaDB, PostgreSQL and MongoDB: it is always here.
+        self.app.docker_client.images.get.side_effect = None
+        self.patch_datastore_manager('mariadb')
+        CONF.set_override('backup_tool_image',
+                          'example.domain/repo/mariadb', 'mariadb')
+        self.patch_conf_property('datastore_version', '11.4')
+
+        self.assertEqual('example.domain/repo/mariadb:11.4',
+                         self.app.get_backup_tool_image())
+        self.app.docker_client.images.get.assert_called_once_with(
+            'example.domain/repo/mariadb:11.4')
+        mock_get_image_registry.assert_not_called()
+
+    @mock.patch.object(docker_util, 'get_image_registry')
+    def test_a_backup_while_the_registry_is_down(
+            self, mock_get_image_registry):
+        # 2026-12-07: Harbor answered 503 for 25 minutes and every backup
+        # failed, its images here all along.
+        mock_get_image_registry.side_effect = docker.errors.APIError(
+            '503 Service Unavailable')
+        self.app.docker_client.images.get.side_effect = None
+        self.patch_datastore_manager('mariadb')
+        CONF.set_override('backup_docker_image',
+                          'example.domain/repo/db-backup:1', 'mariadb')
+        CONF.set_override('backup_tool_image',
+                          'example.domain/repo/mariadb', 'mariadb')
+        self.patch_conf_property('datastore_version', '11.4')
+
+        self.assertEqual('example.domain/repo/db-backup:1',
+                         self.app.get_backup_image())
+        self.assertEqual('example.domain/repo/mariadb:11.4',
+                         self.app.get_backup_tool_image())
+
+    @mock.patch.object(docker_util, 'get_image_registry')
+    def test_an_image_not_here_is_looked_up(self, mock_get_image_registry):
+        mock_get_image_registry.return_value = mock.Mock(
+            image_name='example.domain/repo/percona-xtrabackup:8.4')
+        self.patch_datastore_manager('mysql')
+        CONF.set_override('backup_tool_image',
+                          'example.domain/repo/percona-xtrabackup', 'mysql')
+        self.patch_conf_property('datastore_version', '8.4')
+
+        self.assertEqual('example.domain/repo/percona-xtrabackup:8.4',
+                         self.mysql_app.get_backup_tool_image())
+        mock_get_image_registry.assert_called_once_with(
+            self.mysql_app.docker_client,
+            'example.domain/repo/percona-xtrabackup:8.4')
 
     def test_image_has_tag(self):
         fake_values = [
