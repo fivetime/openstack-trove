@@ -325,7 +325,8 @@ class PostgresqlTasksTest(trove_testtools.TestCase):
             if instance.id not in self.guests:
                 g = mock.Mock()
                 for name in ('install_cluster', 'cluster_complete',
-                             'leave_cluster', 'create_member_slot',
+                             'leave_cluster', 'uninstall_cluster',
+                             'create_member_slot',
                              'drop_member_slot', 'update_cluster_members',
                              'fence_member', 'follow_primary'):
                     getattr(g, name).side_effect = (
@@ -533,8 +534,17 @@ class PostgresqlTasksTest(trove_testtools.TestCase):
             [('update_cluster_members', 'i1', {'i1': '10.0.0.1'}, 'async'),
              ('drop_member_slot', 'i1', 'i2'),
              ('drop_member_slot', 'i1', 'i3'),
-             ('leave_cluster', 'i1')],
+             ('leave_cluster', 'i1'),
+             # As it was before: a member's settings and account gone.
+             ('uninstall_cluster', 'i1')],
             self.calls)
+
+    def test_an_older_agent_keeps_the_settings_of_a_member(self):
+        source = mock.Mock(id='i1')
+        self.tasks.get_guest(source).uninstall_cluster.side_effect = (
+            exception.GuestError(original_message='no such method'))
+        self.tasks._release_source('ctx', source, ['i2'])
+        self.assertEqual(('leave_cluster', 'i1'), self.calls[-1])
 
     def test_an_instance_never_installed_is_not_asked_to_leave(self):
         source = mock.Mock(id='i1')

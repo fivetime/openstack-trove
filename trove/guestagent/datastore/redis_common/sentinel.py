@@ -530,6 +530,32 @@ class SentinelAppMixin(object):
         """Never to be elected: the member is about to be removed."""
         self.adm.connection.config_set('replica-priority', 0)
 
+    def uninstall_sentinel(self):
+        """The member is an instance again, of no cluster (a cluster
+        that could not be made of it): its sentinel, the sentinels'
+        account, the settings of a member and what it kept of the
+        cluster go, and the server is started again alone.
+        """
+        LOG.info("Taking back what the instance was given as a sentinel "
+                 "member.")
+        image = docker_util.get_container_image(self.docker_client)
+        try:
+            self.adm.connection.acl_deluser(SENTINEL_USER)
+            self.adm.connection.acl_save()
+        except Exception as err:
+            LOG.warning("The account %s was not removed: %s",
+                        SENTINEL_USER, err)
+        self.configuration_manager.remove_system_override(CHANGE_ID)
+        self.stop_db()
+        docker_util.remove_container(self.docker_client)
+        for path in (self.sentinel_dir, self.start_script,
+                     self.get_client_auth_file('%s.cnf' % SENTINEL_USER),
+                     self.get_client_auth_file('%s.cnf' % SENTINEL_ADMIN)):
+            operating_system.remove(path, force=True, recursive=True,
+                                    as_root=True)
+        # No sentinel settings any more: the server's own command.
+        self.start_db(update_db=False, image=image)
+
     def sentinel_set_quorum(self, quorum):
         self._with_sentinel(
             lambda c: c.sentinel_set(MASTER_NAME, 'quorum', quorum))

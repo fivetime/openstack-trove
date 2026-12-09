@@ -334,6 +334,15 @@ class ClusterWatch(object):
         """
         self.leaving = True
 
+    def forget(self):
+        """The instance is of no cluster any more (one that could not be
+        made of it): nothing is probed.
+        """
+        self.member = False
+        self.complete = False
+        self.leaving = False
+        self._flags_loaded = True
+
     def _complete_mark(self):
         return guestagent_utils.build_file_path(
             guestagent_utils.get_conf_dir(), self.COMPLETE_MARK)

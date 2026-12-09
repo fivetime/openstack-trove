@@ -381,8 +381,12 @@ class SentinelAfterTheBuildTest(trove_testtools.TestCase):
                 return lambda *a: self.calls.append((name, i) + a)
             for name in ('sentinel_install', 'cluster_complete',
                          'sentinel_set_quorum', 'sentinel_leave',
-                         'sentinel_reset', 'enable_root_with_password'):
+                         'sentinel_reset', 'enable_root_with_password',
+                         'sentinel_uninstall'):
                 getattr(g, name).side_effect = record(name)
+            if getattr(self, 'older_agent', False):
+                g.sentinel_uninstall.side_effect = exception.GuestError(
+                    original_message='no such method')
 
             def failover():
                 self.calls.append(('sentinel_failover', i))
@@ -496,8 +500,17 @@ class SentinelAfterTheBuildTest(trove_testtools.TestCase):
         self.tasks._release_source('ctx', mock.Mock(id='i1'), ['i2', 'i3'])
         self.assertEqual(
             # No member that was to join takes over while the instance's
-            # server starts again; then the primary of itself alone,
-            # waiting for no replica, with the passwords it has.
+            # server starts again, alone and without a sentinel.
+            [('sentinel_leave', 'i2'), ('sentinel_uninstall', 'i1')],
+            self.calls)
+
+    def test_an_older_agent_goes_on_as_a_cluster_of_itself(self):
+        self.gone = {'i3'}
+        self.older_agent = True
+        self.tasks._release_source('ctx', mock.Mock(id='i1'), ['i2', 'i3'])
+        self.assertEqual(
+            # The primary of itself alone, waiting for no replica, with
+            # the passwords it has.
             [('sentinel_leave', 'i2'),
              ('sentinel_install', 'i1', {
                  'admin_password': 'adm', 'sentinel_password': 'sen',

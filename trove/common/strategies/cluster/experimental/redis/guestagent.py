@@ -165,6 +165,14 @@ class RedisGuestAgentAPI(guest_api.API):
         return self._call("sentinel_leave", self.agent_high_timeout,
                           version=guest_api.API.API_BASE_VERSION)
 
+    def sentinel_uninstall(self):
+        """The member is an instance again, without a sentinel: its
+        server is started again alone. An agent older than the call
+        answers with a GuestError.
+        """
+        return self._call("sentinel_uninstall", CONF.cluster_usage_timeout,
+                          version=guest_api.API.API_BASE_VERSION)
+
     def sentinel_set_quorum(self, quorum):
         return self._call("sentinel_set_quorum", self.agent_high_timeout,
                           version=guest_api.API.API_BASE_VERSION,

@@ -14,6 +14,7 @@ from eventlet.timeout import Timeout
 from oslo_log import log as logging
 
 from trove.common import cfg
+from trove.common import exception
 from trove.common.exception import PollTimeOut
 from trove.common.exception import TroveError
 from trove.common.i18n import _
@@ -333,6 +334,14 @@ class PostgresqlClusterTasks(common_taskmanager.ClusterAdoptionMixin,
             except Exception as err:
                 LOG.info("No slot of %s to drop: %s", instance_id, err)
         guest.leave_cluster()
+        try:
+            # As it was before: a member's settings and account gone.
+            guest.uninstall_cluster()
+        except exception.GuestError as err:
+            # An agent from before the call: the instance works by
+            # itself all the same, with a member's settings.
+            LOG.info("Instance %s keeps the settings of a cluster member "
+                     "(%s).", source.id, err)
 
     def shrink_cluster(self, context, cluster_id, removal_instance_ids):
         LOG.debug("Begin PostgreSQL shrink_cluster for id: %s.", cluster_id)

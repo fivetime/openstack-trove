@@ -87,6 +87,13 @@ class RedisManager(cluster_member.ClusterWatchMixin, manager.Manager):
     def sentinel_leave(self, context):
         self.app.sentinel_leave()
 
+    def sentinel_uninstall(self, context):
+        """The instance a sentinel cluster could not be made of is as it
+        was before: a server alone, watched as an instance.
+        """
+        self.app.uninstall_sentinel()
+        self.restart_cluster_watch()
+
     def sentinel_set_quorum(self, context, quorum):
         self.app.sentinel_set_quorum(quorum)
 

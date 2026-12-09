@@ -248,6 +248,53 @@ class InstallTest(ClusterAppTestBase):
                           self._config({'id': 'i1', 'host': '10.0.0.1'}))
 
 
+class UninstallTest(ClusterAppTestBase):
+    """An instance a cluster could not be made of is given back what
+    it was.
+    """
+
+    def setUp(self):
+        super(UninstallTest, self).setUp()
+        self.remove = mock.patch.object(cluster.operating_system,
+                                        'remove').start()
+        self.files[cluster.CLUSTER_FILE] = {
+            'members': {'i2': '10.0.0.2'}, 'mode': 'async',
+            'replication_user': {'name': 'trove_repl', 'password': 'p'}}
+
+    def test_what_a_member_was_given_goes(self):
+        self.app.adm.user_exists.return_value = True
+        self.app._sync_names = ''
+        self.app.uninstall_cluster()
+        self.assertEqual(
+            [mock.call('cluster-sync'), mock.call('cluster-replication'),
+             mock.call('cluster-settings')],
+            self.app.configuration_manager.remove_system_override
+            .call_args_list)
+        dropped = self.app.adm._drop_user.call_args.args[0]
+        self.assertEqual('trove_repl', dropped.name)
+        self.remove.assert_called_once_with(
+            cluster.CLUSTER_FILE, force=True, as_root=True)
+        self.assertIsNone(self.app._sync_names)
+        # The manager's to do, with the access rules of an instance.
+        self.assertEqual([], self.app.calls)
+
+    def test_no_member_once_the_file_is_gone(self):
+        self.remove.side_effect = lambda path, **kw: self.files.pop(path)
+        self.assertTrue(self.app.is_cluster_member())
+        self.app.uninstall_cluster()
+        self.assertFalse(self.app.is_cluster_member())
+
+    def test_an_account_that_cannot_be_dropped_stops_nothing(self):
+        self.app.adm.user_exists.side_effect = Exception('down')
+        self.app.uninstall_cluster()
+        self.remove.assert_called_once()
+
+    def test_an_account_already_gone_is_not_dropped(self):
+        self.app.adm.user_exists.return_value = False
+        self.app.uninstall_cluster()
+        self.app.adm._drop_user.assert_not_called()
+
+
 class SlotTest(ClusterAppTestBase):
 
     def test_create_once(self):
@@ -1025,6 +1072,33 @@ class ManagerMixinTest(trove_testtools.TestCase):
                           mock.call.probe.enable_complete()],
                          [c for c in calls.mock_calls
                           if '__bool__' not in str(c)])
+
+    def test_uninstall_cluster(self):
+        calls = mock.Mock()
+        calls.attach_mock(self.manager.app, 'app')
+        calls.attach_mock(self.manager.cluster_probe, 'probe')
+        with mock.patch.object(pg_manager.PostgresManager,
+                               '_apply_access_rules') as rules:
+            calls.attach_mock(rules, 'rules')
+            self.manager.uninstall_cluster(None)
+        # Nothing probed any more; an instance's access rules, then the
+        # server again without a member's settings.
+        self.assertEqual([mock.call.probe.forget(),
+                          mock.call.app.uninstall_cluster(),
+                          mock.call.rules(),
+                          mock.call.app.restart()],
+                         [c for c in calls.mock_calls
+                          if '__bool__' not in str(c)])
+
+    def test_a_probe_that_forgot_its_cluster_probes_nothing(self):
+        probe = cluster_probe.ClusterProbe(mock.Mock(), mock.Mock())
+        probe.enable_complete()
+        probe.forget()
+        self.assertEqual((False, False, False),
+                         (probe.member, probe.complete, probe.leaving))
+        with mock.patch.object(probe, '_probe_view') as view:
+            probe._run()
+        view.assert_not_called()
 
     def test_install_cluster(self):
         self.manager.install_cluster(None, {'members': {}})

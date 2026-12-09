@@ -26,6 +26,7 @@ from eventlet.timeout import Timeout
 from oslo_log import log as logging
 
 from trove.common import cfg
+from trove.common import exception
 from trove.common.exception import TroveError
 from trove.common.i18n import _
 from trove.common.strategies.cluster.experimental.common import (
@@ -248,6 +249,15 @@ class RedisSentinelClusterTasks(common_taskmanager.ClusterAdoptionMixin,
             except Exception as err:
                 LOG.info("Member %s was not told to stay a replica: %s",
                          instance_id, err)
+        try:
+            # As it was before: no sentinel, no settings of a member.
+            guest.sentinel_uninstall()
+            return
+        except exception.GuestError as err:
+            # An agent from before the call: the instance goes on as a
+            # cluster of itself.
+            LOG.info("Instance %s keeps a sentinel of its own (%s).",
+                     source.id, err)
         ip = guest.get_node_ip()[0]
         guest.sentinel_install(dict(config, primary=ip, members=[ip],
                                     mode=sentinel_api.ASYNC))

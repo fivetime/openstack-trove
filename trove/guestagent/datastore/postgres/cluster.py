@@ -1033,6 +1033,32 @@ class PostgresqlClusterAppMixin(object):
         """
         LOG.info("Leaving the cluster.")
 
+    def uninstall_cluster(self):
+        """The member is an instance again, of no cluster (a cluster
+        that could not be made of it): the server settings of a member,
+        what its commits waited for, the account the standbys stream
+        with and what the member kept of the cluster all go. The caller
+        restores the access rules and starts the server again.
+        """
+        LOG.info("Taking back what the instance was given as a cluster "
+                 "member.")
+        replication_user = (self._read_cluster().get('replication_user') or
+                            {}).get('name')
+        for change_id in (CNF_SYNC, CNF_REPLICATION, CNF_SETTINGS):
+            self.configuration_manager.remove_system_override(change_id)
+        self._sync_names = None
+        self._read_grace = None
+        self.fenced = False
+        if replication_user:
+            try:
+                if self.adm.user_exists(replication_user):
+                    self.adm._drop_user(
+                        models.PostgreSQLUser(name=replication_user))
+            except Exception as err:
+                LOG.warning("The replication account %s was not dropped: "
+                            "%s", replication_user, err)
+        operating_system.remove(CLUSTER_FILE, force=True, as_root=True)
+
 
 class PgSqlClusterApp(PostgresqlClusterAppMixin, pg_service.PgSqlApp):
     """The PostgreSQL app, a cluster member when told."""
@@ -1059,6 +1085,18 @@ class PostgresqlMemberMixin(cluster_member.ClusterMemberMixin):
             raise
         if self.cluster_probe:
             self.cluster_probe.enable_member()
+
+    def uninstall_cluster(self, context):
+        """The instance a cluster could not be made of is as it was
+        before: no probe, a member's settings and account gone, its own
+        access rules, and the server started again without them.
+        """
+        if self.cluster_probe:
+            self.cluster_probe.forget()
+        self.app.uninstall_cluster()
+        self._apply_access_rules()
+        self.app.restart()
+        LOG.info("The instance is of no cluster.")
 
     def create_member_slot(self, context, member_id):
         self.app.create_member_slot(member_id)

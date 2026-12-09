@@ -895,6 +895,52 @@ class TestRedisSentinelMember(trove_testtools.TestCase):
         self.assertEqual(2, sentinel.quorum(['a', 'b', 'c']))
         self.assertEqual(3, sentinel.quorum(['a', 'b', 'c', 'd', 'e']))
 
+    def test_uninstall_takes_back_what_a_member_was_given(self):
+        calls = mock.Mock()
+        self.app.stop_db = calls.stop_db
+        self.app.start_db = calls.start_db
+        self.os.remove = calls.remove
+        self.cm.remove_system_override = calls.remove_system_override
+        with mock.patch.object(sentinel.docker_util,
+                               'get_container_image',
+                               return_value='redis:7.2'), \
+                mock.patch.object(sentinel.docker_util,
+                                  'remove_container') as remove_container, \
+                mock.patch.object(common_service.RedisApp,
+                                  'get_client_auth_file',
+                                  side_effect=lambda f: '/conf/' + f):
+            calls.attach_mock(remove_container, 'remove_container')
+            self.app.uninstall_sentinel()
+        self.app.adm.connection.acl_deluser.assert_called_once_with(
+            'sentinel')
+        self.app.adm.connection.acl_save.assert_called_once_with()
+        gone = dict(force=True, recursive=True, as_root=True)
+        self.assertEqual(
+            # The settings go before the server stops, so that it starts
+            # again with its own command, of the image it ran.
+            [mock.call.remove_system_override('sentinel'),
+             mock.call.stop_db(),
+             mock.call.remove_container(self.app.docker_client),
+             mock.call.remove('/var/lib/redis/sentinel', **gone),
+             mock.call.remove(self.app.start_script, **gone),
+             mock.call.remove('/conf/sentinel.cnf', **gone),
+             mock.call.remove('/conf/trove-sentinel.cnf', **gone),
+             mock.call.start_db(update_db=False, image='redis:7.2')],
+            calls.mock_calls)
+
+    def test_uninstall_goes_on_when_the_account_cannot_be_removed(self):
+        self.app.stop_db = mock.Mock()
+        self.app.start_db = mock.Mock()
+        self.app.adm.connection.acl_deluser.side_effect = Exception('no')
+        with mock.patch.object(sentinel.docker_util, 'get_container_image',
+                               return_value='redis:7.2'), \
+                mock.patch.object(sentinel.docker_util, 'remove_container'), \
+                mock.patch.object(common_service.RedisApp,
+                                  'get_client_auth_file'):
+            self.app.uninstall_sentinel()
+        self.app.start_db.assert_called_once_with(update_db=False,
+                                                  image='redis:7.2')
+
     def _install(self, primary, mode='sync'):
         self.app.set_cluster_admin = mock.Mock()
         self.app.save_password = mock.Mock()
@@ -1297,6 +1343,18 @@ class TestRedisSentinelManager(trove_testtools.TestCase):
         old.stop.assert_called_once_with()
         entry.return_value.start.assert_called_once_with()
         self.assertIs(entry.return_value, mgr.cluster_watch)
+
+    def test_leaving_for_good_restarts_the_watch_as_an_instances(self):
+        self.patch_datastore_manager('valkey')
+        mgr = self._manager(False)
+        old = mock.Mock()
+        mgr.cluster_watch = old
+        with mock.patch.object(common_manager.cluster_member.cluster_probe,
+                               'ClusterWatch') as watch:
+            mgr.sentinel_uninstall(None)
+        mgr.app.uninstall_sentinel.assert_called_once_with()
+        old.stop.assert_called_once_with()
+        self.assertIs(watch.return_value, mgr.cluster_watch)
 
     def test_the_options_of_the_endpoints(self):
         for ds in ('redis', 'valkey', 'keydb'):

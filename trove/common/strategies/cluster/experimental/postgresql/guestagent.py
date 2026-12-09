@@ -62,6 +62,14 @@ class PostgresqlGuestAgentAPI(common_guestagent.ClusterGuestAgentAPI):
                    version=guest_api.API.API_BASE_VERSION,
                    member_id=member_id)
 
+    def uninstall_cluster(self):
+        """The instance is of no cluster again: what installing it as a
+        member gave it is taken back, and its server started again. An
+        agent older than the call answers with a GuestError.
+        """
+        self._call("uninstall_cluster", CONF.cluster_usage_timeout,
+                   version=guest_api.API.API_BASE_VERSION)
+
     def drop_member_slot(self, member_id):
         """On the primary: the slot of a member that left."""
         self._call("drop_member_slot", self.agent_high_timeout,
