@@ -24,6 +24,7 @@ from trove.common import cfg
 from trove.common.context import TroveContext
 from trove.common.notification import DBaaSAPINotification
 from trove.common import policy
+from trove.guestagent.common import cluster_probe
 from trove.tests import root_logger
 
 
@@ -79,6 +80,21 @@ class TestCase(base.BaseTestCase):
                                            return_value=mock.MagicMock())
         self.addCleanup(policy_patcher.stop)
         policy_patcher.start()
+
+        # A cluster watch a test starts (the manager of every clustered
+        # datastore starts one) is stopped with the test: its loop went on
+        # through the tests after it, running the commands of its probe
+        # whenever one of them slept.
+        real_start = cluster_probe.ClusterWatch.start
+
+        def start(watch):
+            self.addCleanup(watch.stop)
+            return real_start(watch)
+
+        watch_patcher = mock.patch.object(cluster_probe.ClusterWatch,
+                                          'start', start)
+        self.addCleanup(watch_patcher.stop)
+        watch_patcher.start()
 
     def tearDown(self):
         # yes, this is gross and not thread aware.
