@@ -10,6 +10,7 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+import threading
 from unittest import mock
 
 from trove.cluster import views as cluster_views
@@ -166,3 +167,63 @@ class ExtraEndpointsTest(trove_testtools.TestCase):
         self.assertEqual({'address': '10.0.0.50', 'port': 26379,
                           'status': 'ONLINE'}, result['sentinel_endpoint'])
         self.assertEqual(3306, result['endpoint']['port'])
+
+
+class MemberRolesAtTheSameTimeTest(trove_testtools.TestCase):
+    """The members of a cluster are asked their role at the same time."""
+
+    def _view(self, guests):
+        class View(common_api.MemberRolesMixin):
+            ROLES = {('ONLINE', 'PRIMARY'): 'primary',
+                     ('ONLINE', 'SECONDARY'): 'secondary'}
+
+            def __init__(self):
+                self.cluster = mock.Mock()
+                self.cluster.get_guest.side_effect = \
+                    lambda instance: guests[instance.id]
+
+        return View()
+
+    @staticmethod
+    def _members(count):
+        return [mock.Mock(id='m%d' % n, status='ACTIVE')
+                for n in range(count)]
+
+    def test_every_member_is_asked_before_one_has_answered(self):
+        members = self._members(3)
+        together = threading.Barrier(len(members), timeout=10)
+
+        def answer():
+            # Passes once every member's call is under way.
+            together.wait()
+            return {'state': 'ONLINE', 'role': 'SECONDARY'}
+
+        guests = {member.id: mock.Mock(
+            get_member_role=mock.Mock(side_effect=answer))
+            for member in members}
+        roles = self._view(guests)._member_roles(members)
+        self.assertEqual({'m0': 'secondary', 'm1': 'secondary',
+                          'm2': 'secondary'}, roles)
+
+    def test_each_member_keeps_its_own_answer(self):
+        members = self._members(4)
+        members[3].status = 'SHUTDOWN'
+        answers = {'m0': {'state': 'ONLINE', 'role': 'PRIMARY'},
+                   'm1': Exception('no answer'),
+                   'm2': None}
+        guests = {name: mock.Mock(
+            get_member_role=mock.Mock(side_effect=[answer]))
+            for name, answer in answers.items()}
+        roles = self._view(guests)._member_roles(members)
+        self.assertEqual({'m0': 'primary', 'm1': 'unknown', 'm2': None,
+                          'm3': 'unknown'}, roles)
+
+    def test_one_member_is_asked_without_a_pool(self):
+        members = self._members(1)
+        guests = {'m0': mock.Mock(get_member_role=mock.Mock(
+            return_value={'state': 'ONLINE', 'role': 'PRIMARY'}))}
+        with mock.patch.object(common_api.futures,
+                               'ThreadPoolExecutor') as pool:
+            roles = self._view(guests)._member_roles(members)
+        self.assertEqual({'m0': 'primary'}, roles)
+        pool.assert_not_called()

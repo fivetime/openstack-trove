@@ -18,6 +18,7 @@ property, and the view with every member's role and the cluster's
 endpoint.
 """
 
+from concurrent import futures
 import json
 import time
 
@@ -48,6 +49,8 @@ CONF = cfg.CONF
 # Members in these are asked for their role; the others cannot answer:
 # up, with or without a configuration that waits for a restart.
 ANSWERING_STATUSES = ('ACTIVE', 'HEALTHY', 'RESTART_REQUIRED')
+# How many members are asked their role at the same time.
+ROLE_CALLS = 16
 
 
 def validate_cluster_instances(context, instances, datastore,
@@ -561,9 +564,19 @@ class MemberRolesMixin(object):
         return self._role_name(answer)
 
     def _member_roles(self, instances):
-        """The role of every member, by id."""
-        return {instance.id: self._member_role(instance)
-                for instance in instances}
+        """The role of every member, by id. The members are asked at the
+        same time: each call takes as long as its guest to answer, and
+        one that does not answer keeps its caller for the call's timeout.
+        """
+        instances = list(instances)
+        if len(instances) < 2:
+            return {instance.id: self._member_role(instance)
+                    for instance in instances}
+        with futures.ThreadPoolExecutor(
+                max_workers=min(len(instances), ROLE_CALLS)) as pool:
+            roles = list(pool.map(self._member_role, instances))
+        return {instance.id: role
+                for instance, role in zip(instances, roles)}
 
     def _build_instances(self, ip_to_be_published_for=[],
                          instance_dict_to_be_published_for=[]):
