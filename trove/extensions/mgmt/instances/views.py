@@ -14,6 +14,7 @@
 #    under the License.
 
 
+from trove.common import freeze
 from trove.instance.views import InstanceDetailView
 
 
@@ -110,6 +111,9 @@ class MgmtInstancesView(object):
 
     def data(self):
         data = []
+        frozen = freeze.of_instances(ins.id for ins in self.instances)
+        for instance in self.instances:
+            instance.frozen_by = frozen.get(instance.id)
         # Return instances in the order of 'created'
         for instance in sorted(self.instances, key=lambda ins: ins.created,
                                reverse=True):

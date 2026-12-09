@@ -24,6 +24,7 @@ from trove.common.context import TroveContext
 from trove.common import exception
 from trove.common.exception import ReplicationSlaveAttachError
 from trove.common.exception import TroveError
+from trove.common import freeze
 from trove.common.i18n import _
 from trove.common.notification import DBaaSQuotas, EndNotification
 from trove.common import server_group as srv_grp
@@ -495,6 +496,13 @@ class Manager(periodic_task.PeriodicTasks):
                       f"{instance_id}: {str(e)}")
             self.update_db(task_status=InstanceTasks.UPDATING_ERROR_ACCESS)
 
+    def apply_freeze(self, context, freeze_id):
+        """Freeze or unfreeze a group as its record wants
+        (``trove.common.freeze``), and tell how it ended.
+        """
+        freeze.apply(context, freeze_id,
+                     clients.create_neutron_client(self.admin_context))
+
     @ownership.owning('cluster')
     def create_cluster(self, context, cluster_id):
         with EndNotification(context, cluster_id=cluster_id):
@@ -628,6 +636,17 @@ class Manager(periodic_task.PeriodicTasks):
             crowded the masters of.
             """
             recovery.hub(self.admin_context).scan_spread()
+
+    if CONF.freeze_reconcile_interval:
+        @periodic_task.periodic_task(
+            spacing=CONF.freeze_reconcile_interval)
+        def reconcile_freezes(self, context):
+            """The frozen instances and clusters: their ports kept as
+            a freeze wants them, what stopped half way carried on.
+            """
+            freeze.reconcile(
+                self.admin_context,
+                clients.create_neutron_client(self.admin_context))
 
     if CONF.instance_repair_scan_interval:
         @periodic_task.periodic_task(

@@ -218,6 +218,12 @@ class API(object):
         self._cast("update_access", version=version,
                    instance_id=instance_id, access=access)
 
+    def apply_freeze(self, freeze_id):
+        LOG.debug("Making async call to apply freeze: %s", freeze_id)
+        version = self.API_BASE_VERSION
+
+        self._cast("apply_freeze", version=version, freeze_id=freeze_id)
+
     def create_backup(self, backup_info, instance_id):
         LOG.debug("Making async call to create a backup for instance: %s",
                   instance_id)

@@ -23,6 +23,7 @@ from trove.common import cfg
 from trove.common import clients
 from trove.common import constants
 from trove.common import exception
+from trove.common import freeze
 from trove.common.i18n import _
 from trove.common import swift
 from trove.common import timeutils
@@ -120,6 +121,9 @@ class Backup(object):
                 raise exception.ClusterInstanceOperationNotSupported()
 
             cls.validate_can_perform_action(instance_model, 'backup_create')
+            # The owner of a frozen instance takes no backup of it; the
+            # administrator does.
+            freeze.refuse_owner(context, instance_id)
 
             if storage_driver == "swift":
                 cls.verify_swift_auth_token(context)

@@ -299,6 +299,16 @@ class InstanceAssignedToConfiguration(BadRequest):
                 'instances and please try again.')
 
 
+class Frozen(TroveError):
+
+    message = _("%(kind)s %(id)s is frozen.")
+
+
+class FreezeConflict(TroveError):
+
+    message = _("The freeze cannot be done now.")
+
+
 class UnprocessableEntity(TroveError):
 
     message = _("Unable to process the contained request.")

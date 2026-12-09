@@ -14,6 +14,7 @@
 #    under the License.
 
 from trove.cluster.views import ClusterView
+from trove.common import freeze
 from trove.common.strategies.cluster import strategy
 
 
@@ -43,7 +44,10 @@ class MgmtClustersView(object):
 
     def data(self):
         data = []
+        frozen = freeze.of_clusters(
+            cluster.id for cluster in self.clusters)
         for cluster in self.clusters:
+            cluster.frozen_by = frozen.get(cluster.id)
             data.append(self.data_for_cluster(cluster))
         return {'clusters': data}
 

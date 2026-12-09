@@ -37,6 +37,7 @@ def configure_db(models_mapper=None):
     else:
         from trove.backup import models as backup_models
         from trove.cluster import models as cluster_models
+        from trove.common import freeze as freeze_models
         from trove.conductor import models as conductor_models
         from trove.configuration import models as configurations_models
         from trove.datastore import models as datastores_models
@@ -60,6 +61,7 @@ def configure_db(models_mapper=None):
             configurations_models,
             conductor_models,
             cluster_models,
+            freeze_models,
             module_models
         ]
 

@@ -55,6 +55,9 @@ CONF = cfg.CONF
 
 class ExtensionController(wsgi.Controller):
 
+    # Of an instance, or of a cluster on the routes of a cluster's root.
+    freeze_key = 'instance_id'
+
     @classmethod
     def authorize_target_action(cls, context, target_rule_name,
                                 target_id, is_cluster=False):

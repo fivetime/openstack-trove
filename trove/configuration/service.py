@@ -19,6 +19,7 @@ from trove.cluster import models as cluster_models
 import trove.common.apischema as apischema
 from trove.common import cfg
 from trove.common import exception
+from trove.common import freeze
 from trove.common.i18n import _
 from trove.common import notification
 from trove.common.notification import StartNotification, EndNotification
@@ -188,6 +189,7 @@ class ConfigurationsController(wsgi.Controller):
         # The operator needs to keep this in mind when defining the related
         # policies.
         self.authorize_config_action(context, 'update', group)
+        self._refuse_frozen(context, id)
 
         # if name/description are provided in the request body, update the
         # model with these values as well.
@@ -216,6 +218,7 @@ class ConfigurationsController(wsgi.Controller):
         context = req.environ[wsgi.CONTEXT_KEY]
         group = models.Configuration.load(context, id)
         self.authorize_config_action(context, 'edit', group)
+        self._refuse_frozen(context, id)
         context.notification = notification.DBaaSConfigurationEdit(
             context, request=req)
         with StartNotification(context, configuration_id=id):
@@ -224,6 +227,21 @@ class ConfigurationsController(wsgi.Controller):
             models.Configuration.save(group, items)
             self._refresh_on_all_instances(context, id)
             self._refresh_on_all_clusters(context, id)
+
+    @staticmethod
+    def _refuse_frozen(context, configuration_id):
+        """A configuration group attached to a frozen instance or
+        cluster is not changed by their owner: the change would be
+        applied to them.
+        """
+        if context.is_admin:
+            return
+        for model in (instances_models.DBInstance, cluster_models.DBCluster):
+            for attached in model.find_all(
+                    tenant_id=context.project_id,
+                    configuration_id=configuration_id,
+                    deleted=False).all():
+                freeze.refuse_owner(context, attached.id)
 
     def _refresh_on_all_instances(self, context, configuration_id):
         """Refresh a configuration group on all single instances.

@@ -41,6 +41,17 @@ class ClusterController(wsgi.Controller):
 
     """Controller for cluster functionality."""
     schemas = apischema.cluster.copy()
+    freeze_key = 'id'
+    freeze_allows = ('delete',)
+
+    def refuse_frozen(self, action, request, action_args):
+        # A forced delete is a delete.
+        body = action_args.get('body') or {}
+        if action == 'action' and isinstance(body, dict) and \
+                'force_delete' in (body.get('reset-status') or {}):
+            return
+        super(ClusterController, self).refuse_frozen(action, request,
+                                                     action_args)
 
     @classmethod
     def authorize_cluster_action(cls, context, cluster_rule_name, cluster):

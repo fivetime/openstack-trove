@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    An administrator can freeze an instance with its replicas, or a
+    cluster, and unfreeze it: ``freeze`` (with an optional ``reason``) and
+    ``unfreeze`` of the management API's instance and cluster actions.
+    While frozen, the ports of the members on the user's network carry a
+    single security group that lets in the members of the group only:
+    the databases keep running and replicating, nothing reaches them from
+    outside, and their owner is refused with 409 everything but showing
+    and deleting them. They are shown ``FROZEN``, with ``frozen``,
+    ``frozen_at`` and ``frozen_reason``. The task manager tells
+    ``dbaas.instance_freeze``, ``dbaas.instance_unfreeze``,
+    ``dbaas.cluster_freeze`` and ``dbaas.cluster_unfreeze`` (``.start``,
+    ``.end``, ``.error``), keeps the frozen ports as they must be
+    (``freeze_reconcile_interval``) and carries on a freeze or an unfreeze
+    that stopped half way (``freeze_retry_after``). See
+    ``doc/source/admin/freeze.rst``.
+upgrade:
+  - |
+    The database gets the tables ``freezes`` and ``frozen_instances``
+    (migration ``a1f4c9d27e58``): run ``trove-manage db_sync`` before the
+    new API and task manager start.

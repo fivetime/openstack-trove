@@ -20,10 +20,12 @@ from trove.cluster.service import ClusterController
 import trove.common.apischema as apischema
 from trove.common.auth import admin_context
 from trove.common import exception
+from trove.common import freeze
 from trove.common.i18n import _
 from trove.common import wsgi
 from trove.extensions.mgmt.clusters import models
 from trove.extensions.mgmt.clusters import views
+from trove.extensions.mgmt.instances.service import freeze_action
 
 LOG = logging.getLogger(__name__)
 
@@ -31,6 +33,7 @@ LOG = logging.getLogger(__name__)
 class MgmtClusterController(ClusterController):
     """Controller for cluster functionality."""
     schemas = apischema.mgmt_cluster
+    freeze_key = None
 
     @classmethod
     def get_action_schema(cls, body, action_schema):
@@ -76,6 +79,11 @@ class MgmtClusterController(ClusterController):
         if not body:
             raise exception.BadRequest(_("Invalid request body."))
         context = req.environ[wsgi.CONTEXT_KEY]
+        if 'freeze' in body or 'unfreeze' in body:
+            if len(body) != 1:
+                msg = _("Only one action can be specified per request.")
+                raise exception.BadRequest(msg)
+            return freeze_action(context, req, body, freeze.CLUSTER, id)
         cluster = models.MgmtCluster.load(context=context, id=id)
 
         if 'reset-task' in body:

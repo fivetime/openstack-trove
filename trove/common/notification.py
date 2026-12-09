@@ -452,6 +452,66 @@ class DBaaSInstanceRestart(DBaaSAPINotification):
         return ['instance_id']
 
 
+class DBaaSInstanceFreeze(DBaaSAPINotification):
+    """An instance and its replicas are frozen (``trove.common.freeze``):
+    ``instance_ids`` names them all, ``tenant_id`` their owner.
+    """
+
+    def event_type(self):
+        return 'instance_freeze'
+
+    def required_start_traits(self):
+        return ['instance_id']
+
+    def optional_start_traits(self):
+        return ['instance_ids', 'reason']
+
+    def required_end_traits(self):
+        return ['instance_id']
+
+    def optional_end_traits(self):
+        return ['instance_ids', 'reason']
+
+    def optional_error_traits(self):
+        return ['instance_id', 'instance_ids', 'reason']
+
+
+class DBaaSInstanceUnfreeze(DBaaSInstanceFreeze):
+
+    def event_type(self):
+        return 'instance_unfreeze'
+
+
+class DBaaSClusterFreeze(DBaaSAPINotification):
+    """A cluster is frozen (``trove.common.freeze``): ``instance_ids``
+    names its members, ``tenant_id`` its owner.
+    """
+
+    def event_type(self):
+        return 'cluster_freeze'
+
+    def required_start_traits(self):
+        return ['cluster_id']
+
+    def optional_start_traits(self):
+        return ['instance_ids', 'reason']
+
+    def required_end_traits(self):
+        return ['cluster_id']
+
+    def optional_end_traits(self):
+        return ['instance_ids', 'reason']
+
+    def optional_error_traits(self):
+        return ['cluster_id', 'instance_ids', 'reason']
+
+
+class DBaaSClusterUnfreeze(DBaaSClusterFreeze):
+
+    def event_type(self):
+        return 'cluster_unfreeze'
+
+
 class DBaaSInstanceResizeVolume(DBaaSAPINotification):
 
     def event_type(self):

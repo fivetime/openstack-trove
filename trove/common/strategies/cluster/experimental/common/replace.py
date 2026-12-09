@@ -56,6 +56,7 @@ from trove.common import cfg
 from trove.common import clients
 from trove.common import cluster_health
 from trove.common import context as trove_context
+from trove.common import freeze
 from trove.common.notification import DBaaSClusterGrow
 from trove.common.notification import DBaaSClusterShrink
 from trove.common.notification import StartNotification
@@ -282,6 +283,8 @@ class MemberReplacement(object):
         # The clusters that had a lost member lately, and when: many at
         # once is an outage of the platform, not of members.
         self.lately = {}
+        # The frozen clusters told of a lost member, and which: told once.
+        self.frozen = {}
 
     # Whether a member is lost
 
@@ -347,6 +350,19 @@ class MemberReplacement(object):
                       "failed (%s): the operator's.", db_cluster.id,
                       lost.id, reason, failed.get('error'))
             return None
+        if freeze.of_cluster(db_cluster.id) is not None:
+            # A replacement makes ports, which a frozen cluster's members
+            # would not let in: once the cluster is unfrozen.
+            if self.frozen.get(db_cluster.id) != lost.id:
+                self.frozen[db_cluster.id] = lost.id
+                LOG.warning("Cluster %s: member %s is lost (%s) but the "
+                            "cluster is frozen: not replaced until it is "
+                            "unfrozen.", db_cluster.id, lost.id, reason)
+                self.notify('trove.cluster.repair.error', db_cluster, lost,
+                            'replace', 'frozen: the member is replaced '
+                            'once the cluster is unfrozen (%s)' % reason)
+            return FOLLOW_EVERY * 4
+        self.frozen.pop(db_cluster.id, None)
         others = [m for m in members if m.id != lost.id]
         ok, why = plugin.can_replace(context, db_cluster, lost, others)
         if not ok:

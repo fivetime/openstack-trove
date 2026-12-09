@@ -244,6 +244,7 @@ class Resource(base_wsgi.Resource):
             return Fault(webob.exc.HTTPNotFound())
         try:
             self.controller.validate_request(action, action_args)
+            self.controller.refuse_frozen(action, request, action_args)
             result = super(Resource, self).execute_action(
                 action,
                 request,
@@ -350,6 +351,8 @@ class Controller(object):
             exception.RootHistoryNotFound,
         ],
         webob.exc.HTTPConflict: [
+            exception.Frozen,
+            exception.FreezeConflict,
             exception.BackupNotCompleteError,
             exception.RestoreBackupIntegrityError,
             exception.GuestMessagePartitionsFull,
@@ -375,6 +378,27 @@ class Controller(object):
     }
 
     schemas = {}
+
+    # The argument of the routes that names an instance or a cluster
+    # which, once frozen (trove.common.freeze), only takes requests that
+    # read it; and the actions a frozen one takes all the same.
+    freeze_key = None
+    freeze_allows = ()
+
+    def refuse_frozen(self, action, request, action_args):
+        """Refuse what changes a frozen instance or cluster to anyone
+        but an administrator.
+        """
+        if self.freeze_key is None or request.method in ('GET', 'HEAD'):
+            return
+        if action in self.freeze_allows:
+            return
+        target_id = action_args.get(self.freeze_key)
+        context = request.environ.get(CONTEXT_KEY)
+        if target_id and context is not None:
+            # trove.common.freeze reaches this module through the models.
+            from trove.common import freeze
+            freeze.refuse_owner(context, target_id)
 
     @classmethod
     def get_schema(cls, action, body):

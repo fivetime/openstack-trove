@@ -15,4 +15,5 @@
    network_isolation
    object_storage
    cluster_health
+   freeze
    cluster_self_maintenance

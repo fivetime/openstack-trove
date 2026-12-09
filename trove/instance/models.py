@@ -39,6 +39,7 @@ from trove.common import clients
 from trove.common import constants
 from trove.common import crypto_utils as cu
 from trove.common import exception
+from trove.common import freeze
 from trove.common.i18n import _
 from trove.common import message_partition as msg_partition
 from trove.common import neutron
@@ -862,6 +863,14 @@ class BaseInstance(SimpleInstance):
             LOG.warning("Failed to delete ports for instance %s, "
                         "error: %s", self.id, str(e))
 
+        # A frozen instance: its record, and the security group of its
+        # group when it was the last of it.
+        try:
+            freeze.forget_instance(self.neutron_client, self.id)
+        except Exception as e:
+            LOG.warning("Failed to end the freeze of instance %s, "
+                        "error: %s", self.id, str(e))
+
         # Neutron security groups
         try:
             name = "%s-%s" % (CONF.trove_security_group_name_prefix, self.id)
@@ -1475,6 +1484,8 @@ class Instance(BuiltInstance):
 
         if backup_id:
             backup_info = Backup.get_by_id(context, backup_id)
+            # Nor is a frozen instance restored into a new one.
+            freeze.refuse_owner(context, backup_info.instance_id)
 
             if backup_info.storage_driver == 'swift':
                 Backup.verify_swift_auth_token(context)
@@ -1528,6 +1539,7 @@ class Instance(BuiltInstance):
                     context,
                     instance_id=slave_of_id))
             replica_source_instance.validate_can_perform_action()
+            freeze.refuse_owner(context, slave_of_id)
             ssl_mode = replica_source_instance.db_info.ssl_mode
             ssl_ref = replica_source_instance.db_info.ssl_ref
 

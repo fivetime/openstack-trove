@@ -20,6 +20,7 @@ from oslo_log import log as logging
 from trove.cluster.models import DBClusterHealth
 from trove.common import cfg
 from trove.common import cluster_health
+from trove.common import freeze
 from trove.common.strategies.cluster import strategy
 from trove.common.views import create_links
 from trove.instance.views import InstanceDetailView
@@ -36,6 +37,7 @@ class ClusterView(object):
         self.load_servers = load_servers
 
     def data(self):
+        self.frozen_by = freeze.cached(self.cluster, freeze.of_cluster)
         instances, ip_list = self.build_instances()
         cluster_dict = {
             "id": self.cluster.id,
@@ -51,6 +53,7 @@ class ClusterView(object):
             "instances": instances,
             "health": self._build_health(),
         }
+        cluster_dict.update(freeze.view(self.frozen_by))
         if ip_list:
             cluster_dict["ip"] = ip_list
 
@@ -110,7 +113,9 @@ class ClusterView(object):
             if instance.shard_id:
                 instance_dict["shard_id"] = instance.shard_id
             if self.load_servers:
-                instance_dict["status"] = instance.status
+                instance_dict["status"] = freeze.shown_status(
+                    getattr(self, 'frozen_by', None), instance.db_info,
+                    instance.status)
                 if CONF.get(instance.datastore_version.manager).volume_support:
                     instance_dict["volume"] = {"size": instance.volume_size}
                 instance_dict["flavor"] = self._build_flavor_info(
@@ -159,9 +164,11 @@ class ClustersView(object):
             with DBClusterHealth.query() as query:
                 rows = {row.id: row for row in query.filter(
                     DBClusterHealth.id.in_(ids)).all()}
+        frozen = freeze.of_clusters(ids)
         data = []
         for cluster in self.clusters:
             cluster.health = rows.get(cluster.id)
+            cluster.frozen_by = frozen.get(cluster.id)
             data.append(self.data_for_cluster(cluster))
         return {'clusters': data}
 

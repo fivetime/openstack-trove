@@ -45,6 +45,7 @@ from trove.common.exception import InvalidModelError
 from trove.common.exception import PollTimeOut
 from trove.common.exception import TroveError
 from trove.common.exception import VolumeCreationFailure
+from trove.common import freeze
 from trove.common import glance as common_glance
 from trove.common.i18n import _
 from trove.common import neutron
@@ -653,12 +654,16 @@ class FreshInstanceTasks(FreshInstance, NotifyMixin, ConfigurationMixin):
         if len(networks) > 1 or not CONF.management_networks:
             network_info = networks.pop(0)
             port_sgs = [security_group] if security_group else []
+            # An instance that joins a frozen group is frozen with it.
+            port_sgs, port_made = freeze.security_groups_for_new_port(
+                self.neutron_client, self.db_info, port_sgs)
             port_id = self._create_port(
                 network_info,
                 port_sgs,
                 is_mgmt=False,
                 is_public=access.get('is_public', False),
             )
+            port_made(port_id)
             LOG.info("User port %s created for instance %s", port_id,
                      self.id)
             networks.insert(0, {"port-id": port_id})

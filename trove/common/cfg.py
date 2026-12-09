@@ -345,6 +345,22 @@ common_opts = [
                     'manager can tell; without one only a task manager '
                     'started after the dead one on the same host. 0 turns '
                     'it off.'),
+    cfg.StrOpt('freeze_security_group_name_prefix', default='trove-frozen',
+               help='Prefix of the name of the security group the ports of '
+                    'a frozen instance or cluster carry: '
+                    '<prefix>-<the id of the cluster or of the replication '
+                    'source>.'),
+    cfg.IntOpt('freeze_reconcile_interval', default=300, min=0,
+               help='Seconds between two looks of a task manager at the '
+                    'frozen instances and clusters: a frozen port whose '
+                    'owner changed its security groups is put right, a '
+                    'freeze or an unfreeze that stopped half way is carried '
+                    'on, and the security group of a freeze whose instances '
+                    'are all deleted is removed. 0 turns it off.'),
+    cfg.IntOpt('freeze_retry_after', default=120, min=0,
+               help='Seconds a freeze or an unfreeze may stay unfinished '
+                    'before the periodic look (freeze_reconcile_interval) '
+                    'carries it on.'),
     cfg.IntOpt('cluster_recovery_scan_interval', default=300,
                help='Seconds between two scans of the database for the '
                     'clusters that may need the task manager: a member '

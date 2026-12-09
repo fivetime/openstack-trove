@@ -577,8 +577,36 @@ instance = {
     }
 }
 
+_freeze_actions = {
+    'freeze': {
+        "type": "object",
+        "required": ["freeze"],
+        "additionalProperties": False,
+        "properties": {
+            "freeze": {
+                "type": ["object", "null"],
+                "additionalProperties": False,
+                "properties": {
+                    "reason": {"type": ["string", "null"],
+                               "maxLength": 255}
+                }
+            }
+        }
+    },
+    'unfreeze': {
+        "type": "object",
+        "required": ["unfreeze"],
+        "additionalProperties": False,
+        "properties": {
+            "unfreeze": {"type": ["object", "null"]}
+        }
+    },
+}
+
 mgmt_cluster = {
     "action": {
+        'freeze': _freeze_actions['freeze'],
+        'unfreeze': _freeze_actions['unfreeze'],
         'reset-task': {
             "type": "object",
             "required": ["reset-task"],
@@ -594,6 +622,8 @@ mgmt_cluster = {
 
 mgmt_instance = {
     "action": {
+        'freeze': _freeze_actions['freeze'],
+        'unfreeze': _freeze_actions['unfreeze'],
         'migrate': {
             "type": "object",
             "required": ["migrate"],

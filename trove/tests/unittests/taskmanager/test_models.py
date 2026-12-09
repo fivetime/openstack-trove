@@ -229,6 +229,9 @@ class BaseFreshInstanceTasksTest(trove_testtools.TestCase):
         self.freshinstancetasks.db_info.message_partition = None
         # Created without extended properties.
         self.freshinstancetasks.db_info.get_properties.return_value = {}
+        # Neither a member nor a replica: of no frozen group.
+        self.freshinstancetasks.db_info.cluster_id = None
+        self.freshinstancetasks.db_info.slave_of_id = None
         # Real-looking ids: the Nova tags built from them must stay within
         # Nova's 60 characters limit.
         self.freshinstancetasks.db_info.tenant_id = (

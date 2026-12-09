@@ -49,6 +49,8 @@ LOG = logging.getLogger(__name__)
 class InstanceController(wsgi.Controller):
     """Controller for instance functionality."""
     schemas = apischema.instance.copy()
+    freeze_key = 'id'
+    freeze_allows = ('delete',)
 
     @classmethod
     def authorize_instance_action(cls, context, instance_rule_name, instance):

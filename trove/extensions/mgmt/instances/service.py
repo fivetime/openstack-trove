@@ -20,7 +20,9 @@ from oslo_log import log as logging
 from trove.backup.models import Backup
 import trove.common.apischema as apischema
 from trove.common.auth import admin_context
+from trove.common import clients
 from trove.common import exception
+from trove.common import freeze
 from trove.common.i18n import _
 from trove.common import notification
 from trove.common.notification import StartNotification
@@ -33,14 +35,53 @@ from trove.extensions.mgmt.instances.views import DiagnosticsView
 from trove.extensions.mgmt.instances.views import HwInfoView
 from trove.instance import models as instance_models
 from trove.instance.service import InstanceController
+from trove.taskmanager import api as task_api
 
 
 LOG = logging.getLogger(__name__)
 
 
+def freeze_action(context, req, body, group_type, target_id):
+    """The freeze or unfreeze action of an instance or a cluster
+    (``trove.common.freeze``): recorded here, done by the task manager,
+    told by dbaas.<instance|cluster>_<freeze|unfreeze>.start, .end and
+    .error. Nothing to do is told as done.
+    """
+    freezing = 'freeze' in body
+    if group_type == freeze.CLUSTER:
+        told = (notification.DBaaSClusterFreeze if freezing
+                else notification.DBaaSClusterUnfreeze)
+        key = 'cluster_id'
+    else:
+        told = (notification.DBaaSInstanceFreeze if freezing
+                else notification.DBaaSInstanceUnfreeze)
+        key = 'instance_id'
+    if freezing:
+        LOG.info("Freezing %(kind)s %(id)s.",
+                 {'kind': group_type, 'id': target_id})
+        found, work = freeze.request_freeze(
+            context, group_type, target_id,
+            (body['freeze'] or {}).get('reason'),
+            clients.create_neutron_client(context))
+    else:
+        LOG.info("Unfreezing %(kind)s %(id)s.",
+                 {'kind': group_type, 'id': target_id})
+        found, work = freeze.request_unfreeze(context, group_type,
+                                              target_id)
+    context.notification = told(context, request=req)
+    traits = {key: target_id}
+    if found is not None:
+        traits = freeze.traits(found, target_id)
+    with StartNotification(context, **traits):
+        if work:
+            task_api.API(context).apply_freeze(found.id)
+    return wsgi.Result(None, 202)
+
+
 class MgmtInstanceController(InstanceController):
     """Controller for instance functionality."""
     schemas = apischema.mgmt_instance
+    freeze_key = None
 
     @classmethod
     def get_action_schema(cls, body, action_schema):
@@ -106,6 +147,13 @@ class MgmtInstanceController(InstanceController):
         if not body:
             raise exception.BadRequest(_("Invalid request body."))
         context = req.environ[wsgi.CONTEXT_KEY]
+        # Without the server: a freeze changes ports only, and is asked
+        # again when the instance is in no state to be loaded.
+        if 'freeze' in body or 'unfreeze' in body:
+            if len(body) != 1:
+                msg = _("Only one action can be specified per request.")
+                raise exception.BadRequest(msg)
+            return self._action_freeze(context, id, req, body)
         instance = models.MgmtInstance.load(context=context, id=id)
         _actions = {
             'stop': self._action_stop,
@@ -129,6 +177,9 @@ class MgmtInstanceController(InstanceController):
             return selected_action(context, instance, req, body)
         else:
             raise exception.BadRequest(_("Invalid request body."))
+
+    def _action_freeze(self, context, id, req, body):
+        return freeze_action(context, req, body, freeze.INSTANCE, id)
 
     def _action_stop(self, context, instance, req, body):
         LOG.debug("Stopping MySQL on instance %s.", instance.id)

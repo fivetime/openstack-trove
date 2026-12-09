@@ -15,6 +15,7 @@
 
 from oslo_log import log as logging
 
+from trove.common import freeze
 from trove.common.views import create_links
 from trove.common import wsgi
 from trove.instance import models
@@ -31,10 +32,12 @@ class InstanceView(object):
         self.context = req.environ[wsgi.CONTEXT_KEY]
 
     def data(self):
+        frozen_by = freeze.cached(self.instance, freeze.of_instance)
         instance_dict = {
             "id": self.instance.id,
             "name": self.instance.name,
-            "status": self.instance.status,
+            "status": freeze.shown_status(frozen_by, self.instance.db_info,
+                                          self.instance.status),
             "operating_status": self.instance.operating_status,
             "links": self._build_links(),
             "flavor": self._build_flavor_info(),
@@ -77,6 +80,8 @@ class InstanceView(object):
                     break
             else:
                 instance_dict['access']['is_public'] = False
+
+        instance_dict.update(freeze.view(frozen_by))
 
         LOG.debug(instance_dict)
         return {"instance": instance_dict}
@@ -205,6 +210,11 @@ class InstancesView(object):
 
     def data(self):
         data = []
+
+        # The freezes of all the instances listed, at once.
+        frozen = freeze.of_instances(ins.id for ins in self.instances)
+        for instance in self.instances:
+            instance.frozen_by = frozen.get(instance.id)
 
         # Return instances in the order of 'created'
         # These are model instances
