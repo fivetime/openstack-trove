@@ -11,14 +11,20 @@
 #    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
+import getpass
 import os
+import shutil
+import tempfile
 from unittest import mock
 
 from trove.common import cfg
+from trove.common import stream_codecs
 from trove.guestagent.common import cluster_probe
+from trove.guestagent.common import configuration
 from trove.guestagent.common import operating_system
 from trove.guestagent.datastore.postgres import manager
 from trove.guestagent.datastore.postgres import service
+from trove.instance import service_status
 from trove.tests.unittests import trove_testtools
 
 
@@ -284,3 +290,195 @@ class TestPostgresManager(trove_testtools.TestCase):
             self.pg_manager._lower_settings_after_recovery()
         conf.remove_system_override.assert_not_called()
         self.pg_manager.app.restart.assert_not_called()
+
+
+class TestPostgresLogs(trove_testtools.TestCase):
+    """The 'general' and 'slow_query' logs of a server that writes one
+    log, with the configuration files they are made of.
+    """
+
+    def setUp(self):
+        super(TestPostgresLogs, self).setUp()
+        manager.PostgresManager._docker_client = mock.MagicMock()
+        self.patch_datastore_manager('postgresql')
+        mock.patch.object(cluster_probe.ClusterProbe, 'start').start()
+        self.addCleanup(mock.patch.stopall)
+        self.pg_manager = manager.PostgresManager()
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        user = getpass.getuser()
+        self.conf = configuration.ConfigurationManager(
+            os.path.join(self.dir, 'postgresql.conf'), user, user,
+            stream_codecs.KeyValueCodec(
+                value_quoting=True,
+                bool_case=stream_codecs.KeyValueCodec.BOOL_LOWER,
+                big_ints=True),
+            requires_root=False,
+            override_strategy=configuration.ImportOverrideStrategy(
+                os.path.join(self.dir, 'conf.d'), 'conf'))
+        self.conf.reset_configuration({'max_connections': 100})
+        self.pg_manager.app._configuration_manager = self.conf
+        self.pg_manager.app.get_data_dir = mock.Mock(return_value=self.dir)
+        self.pg_manager.build_log_file_name = mock.Mock(
+            return_value=os.path.join(self.dir, 'postgresql-general.log'))
+        self.pg_manager.status.set_status = mock.Mock()
+
+    def _set(self, name, enable):
+        self.assertTrue(
+            self.pg_manager.guest_log_enable(None, name, not enable))
+
+    def _get(self, key):
+        return self.conf.get_value(key)
+
+    def test_both_logs_are_the_servers_one_file(self):
+        defs = self.pg_manager.get_datastore_log_defs()
+        self.assertEqual(['general', 'slow_query'], sorted(defs))
+        self.assertEqual(defs['general']['file'], defs['slow_query']['file'])
+
+    def test_slow_query_has_the_statements_over_the_time(self):
+        self._set('slow_query', True)
+        self.assertIs(True, self._get('logging_collector'))
+        self.assertEqual('1000', self._get('log_min_duration_statement'))
+        self.assertEqual('postgresql-general.log', self._get('log_filename'))
+        self.assertEqual('%m [%p] %q%u@%d ', self._get('log_line_prefix'))
+        # Not every statement, nor its plan.
+        self.assertIsNone(self._get('log_statement'))
+        self.assertIsNone(self._get('debug_print_plan'))
+        self.assertTrue(self.pg_manager.is_log_enabled('slow_query'))
+        self.assertFalse(self.pg_manager.is_log_enabled('general'))
+
+    def test_slow_query_time_is_an_option(self):
+        cfg.CONF.set_override('guest_log_slow_query_time', 250,
+                              group='postgresql')
+        self.addCleanup(cfg.CONF.clear_override,
+                        'guest_log_slow_query_time', group='postgresql')
+        self._set('slow_query', True)
+        self.assertEqual('250', self._get('log_min_duration_statement'))
+
+    def test_a_configuration_group_has_the_last_word(self):
+        self._set('slow_query', True)
+        self.conf.apply_user_override({'log_min_duration_statement': 50})
+        self.assertEqual('50', self._get('log_min_duration_statement'))
+
+    def test_disabling_one_log_leaves_the_other(self):
+        self._set('slow_query', True)
+        self._set('general', True)
+        self.assertEqual('all', self._get('log_statement'))
+        self._set('general', False)
+        self.assertIs(True, self._get('logging_collector'))
+        self.assertIsNone(self._get('log_statement'))
+        self.assertEqual('1000', self._get('log_min_duration_statement'))
+        self.assertTrue(self.pg_manager.is_log_enabled('slow_query'))
+        self.assertFalse(self.pg_manager.is_log_enabled('general'))
+
+        self._set('general', True)
+        self._set('slow_query', False)
+        self.assertIs(True, self._get('logging_collector'))
+        self.assertEqual('all', self._get('log_statement'))
+        self.assertEqual('0', self._get('log_min_duration_statement'))
+
+    def test_with_both_disabled_the_server_collects_nothing(self):
+        self._set('slow_query', True)
+        self._set('general', True)
+        self._set('slow_query', False)
+        self._set('general', False)
+        for key in ('logging_collector', 'log_statement', 'log_filename',
+                    'log_min_duration_statement', 'log_line_prefix'):
+            self.assertIsNone(self._get(key), key)
+        self.assertEqual('100', self._get('max_connections'))
+
+    def test_what_an_older_agent_left_of_a_disabled_log_goes(self):
+        # An agent before this one disabled 'general' by turning the
+        # collector off.
+        self.conf.apply_system_override(
+            {'logging_collector': False}, 'disable_general_log',
+            pre_user=True)
+        self._set('slow_query', True)
+        self.assertIs(True, self._get('logging_collector'))
+        self._set('general', True)
+        self._set('general', False)
+        self.assertFalse(self.conf.has_system_override('disable_general_log'))
+        self.assertIs(True, self._get('logging_collector'))
+
+    def test_a_restart_is_asked_for(self):
+        self._set('slow_query', True)
+        self.pg_manager.status.set_status.assert_called_once_with(
+            service_status.ServiceStatuses.RESTART_REQUIRED)
+
+
+class TestPostgresStatStatements(trove_testtools.TestCase):
+
+    def setUp(self):
+        super(TestPostgresStatStatements, self).setUp()
+        manager.PostgresManager._docker_client = mock.MagicMock()
+        self.patch_datastore_manager('postgresql')
+        mock.patch.object(cluster_probe.ClusterProbe, 'start').start()
+        mock.patch.object(manager.PostgresManager,
+                          '_apply_access_rules').start()
+        mock.patch.object(manager.operating_system,
+                          'ensure_directory').start()
+        self.connection = mock.patch.object(
+            service, 'PostgresConnection').start()
+        self.addCleanup(mock.patch.stopall)
+        self.pg_manager = manager.PostgresManager()
+        self.connection.reset_mock()
+        self.pg_manager.app = mock.Mock()
+        self.overrides = self.pg_manager.app.configuration_manager \
+            .apply_system_override
+
+    def _prepare(self, backup_info=None, snapshot=None):
+        with mock.patch.object(self.pg_manager, 'perform_restore'), \
+                mock.patch.object(self.pg_manager, 'attach_replica'), \
+                mock.patch.object(manager.operating_system,
+                                  'execute_shell_cmd'), \
+                mock.patch.object(manager.operating_system, 'chown'):
+            self.pg_manager.do_prepare(
+                'ctx', [], [], 512, [], None, None, backup_info, None, None,
+                None, None, snapshot)
+
+    def _preloaded(self):
+        return mock.call({'shared_preload_libraries': 'pg_stat_statements'},
+                         'stat_statements', pre_user=True) \
+            in self.overrides.call_args_list
+
+    def test_not_unless_asked_for(self):
+        self._prepare()
+        self.assertFalse(self._preloaded())
+        self.connection.assert_not_called()
+
+    def test_a_new_instance_preloads_it_and_has_the_extension(self):
+        self.patch_conf_property('stat_statements', True,
+                                 section='postgresql')
+        self._prepare()
+        self.assertTrue(self._preloaded())
+        self.assertEqual(
+            [mock.call('postgres', database='template1'),
+             mock.call('postgres', database='postgres')],
+            self.connection.call_args_list)
+        self.assertEqual(
+            [mock.call('CREATE EXTENSION IF NOT EXISTS pg_stat_statements')]
+            * 2, self.connection.return_value.execute.call_args_list)
+        # Loaded before the server starts.
+        started = self.pg_manager.app.method_calls.index(
+            mock.call.start_db(ds_version=None, command=mock.ANY))
+        preload = self.pg_manager.app.method_calls.index(
+            mock.call.configuration_manager.apply_system_override(
+                {'shared_preload_libraries': 'pg_stat_statements'},
+                'stat_statements', pre_user=True))
+        self.assertLess(preload, started)
+
+    def test_a_restored_instance_or_a_replica_has_what_its_data_has(self):
+        self.patch_conf_property('stat_statements', True,
+                                 section='postgresql')
+        self._prepare(backup_info={'id': 'b1', 'storage_driver': 'swift'})
+        self.assertTrue(self._preloaded())
+        self.connection.assert_not_called()
+        self._prepare(snapshot={'config': {}})
+        self.connection.assert_not_called()
+
+    def test_an_instance_is_made_without_the_extension_when_it_fails(self):
+        self.patch_conf_property('stat_statements', True,
+                                 section='postgresql')
+        self.connection.return_value.execute.side_effect = Exception('no')
+        self._prepare()
+        self.assertEqual(2, self.connection.return_value.execute.call_count)

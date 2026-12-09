@@ -38,6 +38,11 @@ PG_FILE_AUTOCONF = 'postgresql.auto.conf'
 # What a backup is recovered with, and under which name it is set.
 RECOVERY_SETTINGS = {'max_wal_senders': cluster.MAX_WAL_SENDERS}
 CNF_RECOVERY = 'recovery'
+# The libraries a server loads at its start: pg_stat_statements counts
+# the statements only when it is among them.
+CNF_STAT_STATEMENTS = 'stat_statements'
+STAT_STATEMENTS = 'pg_stat_statements'
+STAT_STATEMENTS_DATABASES = ('template1', 'postgres')
 WAL_SAFETY_FACTOR = 5
 
 
@@ -196,6 +201,12 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
             # This instance is a replica
             self.attach_replica(context, snapshot, snapshot['config'])
 
+        stat_statements = CONF.postgresql.stat_statements
+        if stat_statements:
+            self.app.configuration_manager.apply_system_override(
+                {'shared_preload_libraries': STAT_STATEMENTS},
+                CNF_STAT_STATEMENTS, pre_user=True)
+
         # config_file can only be set on the postgres command line
         command = f"postgres -c config_file={service.CONFIG_FILE}"
         recovering = bool(backup_info) and not snapshot
@@ -204,9 +215,27 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
         self.app.start_db(ds_version=ds_version, command=command)
         if recovering:
             self._lower_settings_after_recovery()
+        if stat_statements and not backup_info and not snapshot:
+            self._create_stat_statements()
         # A cluster member: the mode it was created with, for the task
         # manager.
         self.keep_cluster_mode_of(cluster_config)
+
+    def _create_stat_statements(self):
+        """The pg_stat_statements extension of a new instance: in
+        template1, for the databases made from now on to have it, and in
+        postgres. The instance is made without it when this fails: its
+        root may create it.
+        """
+        for database in STAT_STATEMENTS_DATABASES:
+            try:
+                service.PostgresConnection(
+                    service.SUPER_USER_NAME, database=database).execute(
+                        'CREATE EXTENSION IF NOT EXISTS %s' %
+                        STAT_STATEMENTS)
+            except Exception as err:
+                LOG.warning("Extension %s not created in database %s: %s",
+                            STAT_STATEMENTS, database, err)
 
     def _raise_settings_for_recovery(self):
         """A recovery stops when a setting is lower than it was on the
@@ -244,39 +273,70 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
         LOG.info("Finished reloading database config.")
 
     def get_datastore_log_defs(self):
+        """The server writes one log. 'general' has every statement in
+        it and their plans; 'slow_query' the statements that took
+        ``guest_log_slow_query_time`` or more. Both are that one file:
+        with both enabled it has every statement, and disabling one
+        leaves what the other asks for.
+        """
         owner = self.app.database_service_uid
         group = self.app.database_service_gid
         datastore_dir = self.app.get_data_dir()
-        long_query_time = CONF.get(self.manager).get(
-            'guest_log_long_query_time')
+        conf = CONF.get(self.manager)
+        long_query_time = conf.get('guest_log_long_query_time')
+        slow_query_time = conf.get('guest_log_slow_query_time')
         general_log_file = self.build_log_file_name(
             self.GUEST_LOG_DEFS_GENERAL_LABEL, owner, group=group,
             datastore_dir=datastore_dir)
         general_log_dir, general_log_filename = os.path.split(general_log_file)
+        collector = {
+            'logging_collector': True,
+            'log_destination': 'stderr',
+            'log_directory': general_log_dir,
+            'log_filename': general_log_filename,
+        }
         return {
             self.GUEST_LOG_DEFS_GENERAL_LABEL: {
                 self.GUEST_LOG_TYPE_LABEL: guest_log.LogType.USER,
                 self.GUEST_LOG_USER_LABEL: owner,
                 self.GUEST_LOG_FILE_LABEL: general_log_file,
-                self.GUEST_LOG_ENABLE_LABEL: {
-                    'logging_collector': True,
-                    'log_destination': 'stderr',
-                    'log_directory': general_log_dir,
-                    'log_filename': general_log_filename,
-                    'log_statement': 'all',
-                    'debug_print_plan': True,
-                    'log_min_duration_statement': long_query_time,
-                },
-                self.GUEST_LOG_DISABLE_LABEL: {
-                    'logging_collector': False,
-                },
+                self.GUEST_LOG_ENABLE_LABEL: dict(
+                    collector,
+                    log_statement='all',
+                    debug_print_plan=True,
+                    log_min_duration_statement=long_query_time),
+                # Nothing to set: without what enabling sets the server
+                # does not collect its log, unless the other log is
+                # enabled.
+                self.GUEST_LOG_DISABLE_LABEL: None,
+                self.GUEST_LOG_RESTART_LABEL: True,
+            },
+            self.GUEST_LOG_DEFS_SLOW_QUERY_LABEL: {
+                self.GUEST_LOG_TYPE_LABEL: guest_log.LogType.USER,
+                self.GUEST_LOG_USER_LABEL: owner,
+                self.GUEST_LOG_FILE_LABEL: general_log_file,
+                self.GUEST_LOG_ENABLE_LABEL: dict(
+                    collector,
+                    log_min_duration_statement=slow_query_time,
+                    # Who ran the statement, and in which database.
+                    log_line_prefix='%m [%p] %q%u@%d '),
+                self.GUEST_LOG_DISABLE_LABEL: None,
                 self.GUEST_LOG_RESTART_LABEL: True,
             },
         }
 
+    def guest_log_enable(self, context, log_name, disable):
+        restart_required = super(PostgresManager, self).guest_log_enable(
+            context, log_name, disable)
+        # What an agent before this one left of a disabled log: it turned
+        # the collector off, for the other log as well.
+        self.configuration_manager.remove_system_override(
+            '%s_%s_log' % (self.GUEST_LOG_DISABLE_LABEL, log_name))
+        return restart_required
+
     def is_log_enabled(self, logname):
-        return self.configuration_manager.get_value(
-            'logging_collector', default=False)
+        return self.configuration_manager.has_system_override(
+            '%s_%s_log' % (self.GUEST_LOG_ENABLE_LABEL, logname))
 
     def create_backup(self, context, backup_info):
         """Create backup for the database.

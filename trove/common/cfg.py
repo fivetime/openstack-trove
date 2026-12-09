@@ -1968,9 +1968,21 @@ postgresql_opts = [
     cfg.StrOpt('root_controller',
                default='trove.extensions.common.service.DefaultRootController',
                help='Root controller implementation for postgresql.'),
-    cfg.ListOpt('guest_log_exposed_logs', default=['general'],
+    cfg.ListOpt('guest_log_exposed_logs', default=['general', 'slow_query'],
                 item_type=types.String(ignore_case=True),
                 help='List of Guest Logs to expose for publishing.'),
+    cfg.IntOpt('guest_log_slow_query_time', default=1000, min=0,
+               help="The time in milliseconds that a statement must take "
+                    "in order to be logged in the 'slow_query' log. A "
+                    "configuration group that sets "
+                    "log_min_duration_statement has the last word."),
+    cfg.BoolOpt('stat_statements', default=False,
+                help='Preload pg_stat_statements in the instances made '
+                     'from now on, and create its extension in their '
+                     'postgres and template1 databases: every database '
+                     'created afterwards has the pg_stat_statements view. '
+                     'An instance restored from a backup has the '
+                     'extension where the backup has it.'),
     cfg.IntOpt('guest_log_long_query_time', default=0,
                help="The time in milliseconds that a statement must take in "
                     "in order to be logged in the 'general' log.  A value of "

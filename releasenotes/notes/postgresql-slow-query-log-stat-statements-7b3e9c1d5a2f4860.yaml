@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    PostgreSQL instances have a ``slow_query`` log: enabled, the server
+    logs the statements that took ``[postgresql]
+    guest_log_slow_query_time`` milliseconds or more (1000 by default;
+    a configuration group that sets ``log_min_duration_statement`` has
+    the last word), each with its user and database. Like ``general``,
+    it needs a restart of the instance. The server writes one log:
+    both logs are that file, and with ``general`` enabled as well it
+    has every statement.
+  - |
+    With ``[postgresql] stat_statements`` set, the PostgreSQL instances
+    made from then on preload ``pg_stat_statements`` and have its
+    extension in their ``postgres`` and ``template1`` databases, so
+    that every database created afterwards has the
+    ``pg_stat_statements`` view. Off by default.
+fixes:
+  - |
+    Disabling a PostgreSQL log no longer writes ``logging_collector =
+    off`` to the configuration, which would have turned the other log
+    off too; what an older guest agent wrote is removed the next time
+    the log is enabled or disabled.
