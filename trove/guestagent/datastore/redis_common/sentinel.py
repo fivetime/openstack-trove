@@ -546,6 +546,9 @@ class SentinelAppMixin(object):
             LOG.warning("The account %s was not removed: %s",
                         SENTINEL_USER, err)
         self.configuration_manager.remove_system_override(CHANGE_ID)
+        # The account the members share, and the server's log in to its
+        # primary with it.
+        self.remove_cluster_admin()
         self.stop_db()
         docker_util.remove_container(self.docker_client)
         for path in (self.sentinel_dir, self.start_script,

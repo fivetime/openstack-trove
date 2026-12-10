@@ -531,6 +531,22 @@ class RedisApp(sentinel.SentinelAppMixin, service.BaseDbApp):
         for name, value in options.items():
             self.adm.connection.config_set(name, value)
 
+    def remove_cluster_admin(self):
+        """Take back the account the members of a cluster share, the
+        password kept of it and the settings that name it. They are read
+        when the server starts: the caller starts it again.
+        """
+        try:
+            self.adm.connection.acl_deluser(manager.CLUSTER_ADMIN_USER)
+            self.adm.connection.acl_save()
+        except Exception as err:
+            LOG.warning("The account %s was not removed: %s",
+                        manager.CLUSTER_ADMIN_USER, err)
+        self.configuration_manager.remove_system_override(CLUSTER_CHANGE_ID)
+        operating_system.remove(
+            self.get_client_auth_file(f'{manager.CLUSTER_ADMIN_USER}.cnf'),
+            force=True, as_root=True)
+
     def get_cluster_admin_password(self):
         return self.get_auth_password(
             file=f'{manager.CLUSTER_ADMIN_USER}.cnf')

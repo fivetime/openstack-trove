@@ -906,19 +906,25 @@ class TestRedisSentinelMember(trove_testtools.TestCase):
                                return_value='redis:7.2'), \
                 mock.patch.object(sentinel.docker_util,
                                   'remove_container') as remove_container, \
+                mock.patch.object(common_service.operating_system,
+                                  'remove', calls.remove), \
                 mock.patch.object(common_service.RedisApp,
                                   'get_client_auth_file',
                                   side_effect=lambda f: '/conf/' + f):
             calls.attach_mock(remove_container, 'remove_container')
             self.app.uninstall_sentinel()
-        self.app.adm.connection.acl_deluser.assert_called_once_with(
-            'sentinel')
-        self.app.adm.connection.acl_save.assert_called_once_with()
+        self.assertEqual(
+            [mock.call('sentinel'), mock.call('clusteradmin')],
+            self.app.adm.connection.acl_deluser.call_args_list)
         gone = dict(force=True, recursive=True, as_root=True)
         self.assertEqual(
             # The settings go before the server stops, so that it starts
             # again with its own command, of the image it ran.
             [mock.call.remove_system_override('sentinel'),
+             # The account the members share, and its settings.
+             mock.call.remove_system_override('cluster'),
+             mock.call.remove('/conf/clusteradmin.cnf', force=True,
+                              as_root=True),
              mock.call.stop_db(),
              mock.call.remove_container(self.app.docker_client),
              mock.call.remove('/var/lib/redis/sentinel', **gone),
@@ -935,6 +941,8 @@ class TestRedisSentinelMember(trove_testtools.TestCase):
         with mock.patch.object(sentinel.docker_util, 'get_container_image',
                                return_value='redis:7.2'), \
                 mock.patch.object(sentinel.docker_util, 'remove_container'), \
+                mock.patch.object(common_service.operating_system,
+                                  'remove'), \
                 mock.patch.object(common_service.RedisApp,
                                   'get_client_auth_file'):
             self.app.uninstall_sentinel()

@@ -5,6 +5,7 @@ fixes:
     it was: a PostgreSQL instance loses the server settings of a
     cluster member, the replication account and the file it kept of
     the cluster; a Redis, Valkey or KeyDB instance loses its sentinel,
-    the sentinels' account and a member's settings. Its server is
+    the sentinels' account, the account the members share and a
+    member's settings. Its server is
     started again. An instance whose guest agent is older than this
     keeps them, as before, and works by itself all the same.
