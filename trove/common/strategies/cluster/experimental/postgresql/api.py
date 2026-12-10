@@ -144,17 +144,24 @@ class PostgresqlRolesMixin(common_api.MemberRolesMixin):
 
     ROLES = ROLES
 
+    def _member_answer(self, instance):
+        if instance.status not in common_api.ANSWERING_STATUSES:
+            return None
+        try:
+            return self.cluster.get_guest(instance).get_member_role()
+        except Exception as err:
+            LOG.info("Member %s did not tell its role: %s", instance.id,
+                     err)
+            return None
+
     def _member_roles(self, instances):
-        answers = {}
-        for instance in instances:
-            if instance.status not in common_api.ANSWERING_STATUSES:
-                continue
-            try:
-                answers[instance.id] = self.cluster.get_guest(
-                    instance).get_member_role()
-            except Exception as err:
-                LOG.info("Member %s did not tell its role: %s", instance.id,
-                         err)
+        instances = list(instances)
+        # At the same time, as the members of the other datastores.
+        answers = {
+            instance.id: answer for instance, answer in zip(
+                instances,
+                self._of_every_member(self._member_answer, instances))
+            if answer is not None}
         self._mode = None
         for answer in answers.values():
             self._mode = self._mode or answer.get('mode')

@@ -569,14 +569,21 @@ class MemberRolesMixin(object):
         one that does not answer keeps its caller for the call's timeout.
         """
         instances = list(instances)
-        if len(instances) < 2:
-            return {instance.id: self._member_role(instance)
-                    for instance in instances}
-        with futures.ThreadPoolExecutor(
-                max_workers=min(len(instances), ROLE_CALLS)) as pool:
-            roles = list(pool.map(self._member_role, instances))
+        roles = self._of_every_member(self._member_role, instances)
         return {instance.id: role
                 for instance, role in zip(instances, roles)}
+
+    @staticmethod
+    def _of_every_member(ask, instances):
+        """What ``ask`` gives of each of the members, in their order,
+        all asked at the same time.
+        """
+        instances = list(instances)
+        if len(instances) < 2:
+            return [ask(instance) for instance in instances]
+        with futures.ThreadPoolExecutor(
+                max_workers=min(len(instances), ROLE_CALLS)) as pool:
+            return list(pool.map(ask, instances))
 
     def _build_instances(self, ip_to_be_published_for=[],
                          instance_dict_to_be_published_for=[]):

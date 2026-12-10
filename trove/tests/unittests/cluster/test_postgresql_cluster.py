@@ -10,6 +10,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+import threading
 from unittest import mock
 
 from trove.cluster import views as cluster_views
@@ -182,6 +183,23 @@ class PostgresqlViewTest(trove_testtools.TestCase):
                           'disconnected', 'recovering', 'offline',
                           'unknown'],
                          [i['role'] for i in instances])
+
+    def test_the_members_are_asked_at_the_same_time(self):
+        ids = ['i1', 'i2', 'i3']
+        together = threading.Barrier(len(ids), timeout=10)
+        view = self._view(dict.fromkeys(ids))
+
+        def guest(instance):
+            def answer():
+                # Passes once every member's call is under way.
+                together.wait()
+                return {'state': 'primary' if instance.id == 'i1'
+                        else 'standby', 'role': 'DETACHED', 'mode': 'sync'}
+            return mock.Mock(get_member_role=mock.Mock(side_effect=answer))
+        view.cluster.get_guest = guest
+        self.assertEqual(
+            {'i1': 'primary', 'i2': 'disconnected', 'i3': 'disconnected'},
+            view._member_roles(view.cluster.instances))
 
     def _two_primaries(self, build, writers, joined_standbys):
         # A grow: the new member, a server of its own until it is given
