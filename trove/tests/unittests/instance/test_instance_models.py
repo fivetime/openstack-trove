@@ -12,6 +12,8 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 import json
+import threading
+from unittest import mock
 import uuid
 
 from unittest.mock import Mock
@@ -1134,3 +1136,51 @@ class TestInstanceAddresses(trove_testtools.TestCase):
             [('10.0.0.5', 'private'), ('fd00::5', 'private'),
              ('172.24.5.10', 'public')],
             self._addresses(['10.0.0.5', 'fd00::5'], fips=['172.24.5.10']))
+
+
+class ClusterMembersAtTheSameTimeTest(trove_testtools.TestCase):
+    """The members of a cluster are loaded at the same time."""
+
+    def _rows(self, db_instance, *ids):
+        db_instance.find_all.return_value.all.return_value = [
+            mock.Mock(id=i) for i in ids]
+
+    @mock.patch.object(models, 'load_any_instance')
+    @mock.patch.object(models, 'DBInstance')
+    def test_every_member_is_under_way_before_one_is_loaded(
+            self, db_instance, load):
+        self._rows(db_instance, 'i1', 'i2', 'i3')
+        together = threading.Barrier(3, timeout=10)
+
+        def loaded(context, instance_id, load_server=True):
+            # Passes once every member's load is under way.
+            together.wait()
+            return (instance_id, load_server)
+        load.side_effect = loaded
+        self.assertEqual(
+            [('i1', False), ('i2', False), ('i3', False)],
+            models.Instances.load_all_by_cluster_id('ctx', 'c1',
+                                                    load_servers=False))
+        db_instance.find_all.assert_called_once_with(cluster_id='c1',
+                                                     deleted=False)
+
+    @mock.patch.object(models, 'load_any_instance')
+    @mock.patch.object(models, 'DBInstance')
+    def test_a_member_that_is_gone_is_left_out(self, db_instance, load):
+        self._rows(db_instance, 'i1', 'i2', 'i3')
+        load.side_effect = self._gone_i2
+        self.assertEqual(['i1', 'i3'],
+                         models.Instances.load_all_by_cluster_id('ctx', 'c1'))
+
+    @staticmethod
+    def _gone_i2(context, instance_id, load_server=True):
+        if instance_id == 'i2':
+            raise exception.NotFound()
+        return instance_id
+
+    @mock.patch.object(models, 'load_any_instance', return_value='one')
+    @mock.patch.object(models, 'DBInstance')
+    def test_one_member(self, db_instance, load):
+        self._rows(db_instance, 'i1')
+        self.assertEqual(['one'],
+                         models.Instances.load_all_by_cluster_id('ctx', 'c1'))

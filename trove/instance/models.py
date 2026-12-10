@@ -17,6 +17,7 @@
 """Model classes that form the core of instances functionality."""
 import base64
 import collections
+from concurrent import futures
 import json
 import os.path
 import re
@@ -65,6 +66,8 @@ from trove.quota.quota import run_with_quotas
 from trove.taskmanager import api as task_api
 
 CONF = cfg.CONF
+# The members of a cluster loaded at the same time, at most.
+CLUSTER_MEMBER_LOADS = 16
 LOG = logging.getLogger(__name__)
 
 # Invalid states to contact the agent
@@ -2137,19 +2140,30 @@ class Instances(object):
     @staticmethod
     def load_all_by_cluster_id(context, cluster_id, load_servers=True):
         db_instances = DBInstance.find_all(cluster_id=cluster_id,
-                                           deleted=False)
-        db_insts = []
-        for db_instance in db_instances:
+                                           deleted=False).all()
+
+        def load(db_instance):
             try:
-                db_inst = load_any_instance(
+                return load_any_instance(
                     context, db_instance.id, load_server=load_servers)
-                db_insts.append(db_inst)
             except exception.NotFound:
                 # The instance may be gone if we're in the middle of a
                 # shrink operation, so just log and continue
                 LOG.debug("Instance %s is no longer available, skipping.",
                           db_instance.id)
-        return db_insts
+                return None
+
+        # The members at the same time: each is asked of Neutron (its
+        # ports, their floating IPs) and, with its server, of Nova, about
+        # half a second a member one after another (production,
+        # 2026-12-10: 2.4 s of the 2.7 s a cluster of five took to list).
+        if len(db_instances) < 2:
+            loaded = [load(db_instance) for db_instance in db_instances]
+        else:
+            with futures.ThreadPoolExecutor(max_workers=min(
+                    len(db_instances), CLUSTER_MEMBER_LOADS)) as pool:
+                loaded = list(pool.map(load, db_instances))
+        return [instance for instance in loaded if instance is not None]
 
     @staticmethod
     def _load_servers_status(load_instance, context, db_items, find_server):
