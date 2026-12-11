@@ -2044,6 +2044,12 @@ class Instance(BuiltInstance):
         return dict(config.render_dict())
 
     def upgrade(self, datastore_version):
+        # Before the record takes the new version: the guest agent is cast
+        # to, and an upgrade it refused left an instance that said it was
+        # at a version its database was not at.
+        utils.check_upgrade_version(
+            self.ds_version.manager, self.ds_version.version,
+            datastore_version.version)
         self.update_db(datastore_version_id=datastore_version.id,
                        task_status=InstanceTasks.UPGRADING)
         task_api.API(self.context).upgrade(self.id,

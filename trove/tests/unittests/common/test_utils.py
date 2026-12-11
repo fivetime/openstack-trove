@@ -220,6 +220,49 @@ class TestUtils(trove_testtools.TestCase):
                 ['trove_instance', short, too_long, exactly_60]))
 
 
+class TestCheckUpgradeVersion(trove_testtools.TestCase):
+    """What an upgrade in place may be asked for."""
+
+    def test_inside_one_major_version(self):
+        for manager, old, new in (('mysql', '8.0', '8.0.40'),
+                                  ('mysql', '8.4.1', '8.4.3'),
+                                  ('mysql', '8.4', '8.4'),
+                                  ('percona', '8.0', '8.4'),
+                                  ('pxc', '8.0', '8.4'),
+                                  ('postgresql', '17.1', '17.2'),
+                                  ('mariadb', '11.4', '11.8')):
+            utils.check_upgrade_version(manager, old, new)
+
+    def test_another_major_version_is_refused(self):
+        for manager, old, new in (('mysql', '8.4', '9.0'),
+                                  ('mysql', '5.7.40', '8.0'),
+                                  ('percona', '8.4', '9.0'),
+                                  ('pxc', '5.7', '8.0'),
+                                  ('postgresql', '17.1', '18.1'),
+                                  ('postgresql', '18', '17')):
+            self.assertRaises(exception.BadRequest,
+                              utils.check_upgrade_version, manager, old, new)
+
+    def test_mariadb_goes_up_to_another_major_version(self):
+        for old, new in (('11.4', '12.3'), ('11.8', '12.3'),
+                         ('10.11', '11.4'), ('12.3', '12.3')):
+            utils.check_upgrade_version('mariadb', old, new)
+
+    def test_mariadb_does_not_go_back(self):
+        for old, new in (('12.3', '11.8'), ('11.8', '11.4'),
+                         ('11.4.3', '11.4.2')):
+            self.assertRaises(exception.BadRequest,
+                              utils.check_upgrade_version, 'mariadb', old,
+                              new)
+
+    def test_the_others_and_what_is_not_a_version_are_left_alone(self):
+        for manager, old, new in (('redis', '7.2', '8.0'),
+                                  ('mongodb', '8.0', '7.0'),
+                                  ('mysql', None, '8.4'),
+                                  ('mysql', 'latest', '8.4')):
+            utils.check_upgrade_version(manager, old, new)
+
+
 class TestSupportsIncrementalBackup(trove_testtools.TestCase):
 
     def test_by_backup_strategy(self):

@@ -31,6 +31,7 @@ from oslo_service import loopingcall
 from oslo_utils.encodeutils import safe_encode
 from oslo_utils import importutils
 from oslo_utils import strutils
+import semantic_version
 
 from trove.common import cfg
 from trove.common import constants
@@ -482,3 +483,37 @@ def filter_nova_tags(tags):
             continue
         kept.append(tag)
     return kept
+
+
+# How far an upgrade in place may go, by datastore manager. The servers of
+# the first group want a dump and a load, or a tool of their own, between
+# two major versions. MariaDB upgrades the data directory of any older
+# version when it starts on it (the agent starts it with
+# MARIADB_AUTO_UPGRADE), and cannot open that of a newer one. The agents of
+# the other datastores take the version they are given.
+UPGRADE_INSIDE_MAJOR = ('mysql', 'percona', 'pxc', 'postgresql')
+UPGRADE_UPWARD = ('mariadb',)
+
+
+def check_upgrade_version(manager, current, target):
+    """Raise BadRequest when an instance of ``manager`` at version
+    ``current`` cannot be upgraded in place to ``target``.
+
+    The API asks before it writes the new version to the record of the
+    instance, the guest agent before it stops the database: the agent is
+    cast to, so what it refuses is not seen by anyone.
+    """
+    try:
+        old = semantic_version.Version.coerce(str(current))
+        new = semantic_version.Version.coerce(str(target))
+    except ValueError:
+        return
+    if manager in UPGRADE_INSIDE_MAJOR and old.major != new.major:
+        raise exception.BadRequest(
+            _("Major version upgrade is not allowed: %(old)s -> %(new)s") %
+            {'old': current, 'new': target})
+    if manager in UPGRADE_UPWARD and new < old:
+        raise exception.BadRequest(
+            _("A %(manager)s instance cannot go back to an older version: "
+              "%(old)s -> %(new)s") %
+            {'manager': manager, 'old': current, 'new': target})

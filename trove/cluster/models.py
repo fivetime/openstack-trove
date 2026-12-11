@@ -533,6 +533,9 @@ class Cluster(object):
         LOG.debug("Upgrading cluster %s.", self.id)
 
         self.validate_cluster_available()
+        utils.check_upgrade_version(
+            self.ds_version.manager, self.ds_version.version,
+            datastore_version.version)
         self.db_info.update(task_status=ClusterTasks.UPGRADING_CLUSTER)
         try:
             cluster_id = self.db_info.id

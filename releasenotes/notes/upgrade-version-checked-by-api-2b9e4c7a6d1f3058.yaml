@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    A MariaDB instance can be upgraded in place to a newer major version
+    (for example 11.4 to 12.3): the server upgrades the data directory of an
+    older version when it starts on it. Going back to an older version is
+    refused.
+fixes:
+  - |
+    An upgrade in place that the guest agent refuses (another major version
+    of MySQL or PostgreSQL) is now refused by the API with a 400. The guest
+    agent is cast to, so before this the instance was shown as upgraded, its
+    record at the new version, while its database stayed at the old one.

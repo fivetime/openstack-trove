@@ -16,6 +16,7 @@ import os
 from unittest import mock
 
 from trove.common import cfg
+from trove.common import exception
 from trove.configuration import models as config_models
 from trove.guestagent.datastore.mysql import service
 from trove.guestagent.datastore.mysql_common import service as common_service
@@ -104,3 +105,57 @@ class NativePasswordTest(trove_testtools.TestCase):
         self.assertEqual(
             {'name': 'mysql_native_password', 'restart_required': True,
              'type': 'string'}, rules['mysql_native_password'])
+
+
+class UpgradeVersionTest(trove_testtools.TestCase):
+    """Which upgrade the agent starts on, by the datastore it serves."""
+
+    def setUp(self):
+        super(UpgradeVersionTest, self).setUp()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(common_service.BaseMySqlApp, '__init__',
+                          return_value=None).start()
+        self.stopped = mock.patch.object(
+            common_service.BaseMySqlApp, 'stop_db').start()
+        self.started = mock.patch.object(
+            common_service.BaseMySqlApp, 'start_db').start()
+        mock.patch.object(common_service, 'docker_util').start()
+        self.app = common_service.BaseMySqlApp(None, None)
+        self.app.docker_client = mock.Mock()
+
+    def _serving(self, manager, version):
+        self.patch_conf_property('datastore_manager', manager)
+        self.patch_conf_property('datastore_version', version)
+
+    def test_mariadb_goes_up_to_another_major_version(self):
+        self._serving('mariadb', '11.4')
+
+        self.app.upgrade({'datastore_version': '12.3'})
+
+        self.stopped.assert_called_once_with()
+        self.started.assert_called_once_with(update_db=True,
+                                             ds_version='12.3')
+
+    def test_mariadb_is_not_stopped_to_go_back(self):
+        self._serving('mariadb', '12.3')
+
+        self.assertRaises(exception.BadRequest, self.app.upgrade,
+                          {'datastore_version': '11.8'})
+
+        self.stopped.assert_not_called()
+
+    def test_mysql_is_not_stopped_for_another_major_version(self):
+        self._serving('mysql', '8.4')
+
+        self.assertRaises(exception.BadRequest, self.app.upgrade,
+                          {'datastore_version': '9.0'})
+
+        self.stopped.assert_not_called()
+
+    def test_mysql_inside_one_major_version(self):
+        self._serving('mysql', '8.0')
+
+        self.app.upgrade({'datastore_version': '8.4'})
+
+        self.started.assert_called_once_with(update_db=True,
+                                             ds_version='8.4')

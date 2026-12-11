@@ -646,6 +646,53 @@ class TestInstanceUpgrade(trove_testtools.TestCase):
             instance_status.delete()
             instance_model.delete()
 
+    @patch('trove.common.clients.create_neutron_client')
+    @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
+    @patch.object(task_api.API, 'upgrade')
+    @patch('trove.tests.fakes.nova.LOG')
+    def test_refused_upgrade_leaves_the_record(self, mock_logging,
+                                               task_upgrade,
+                                               mock_neutron_client):
+        """The guest agent is cast to: a version it would refuse must not
+        get as far as the record of the instance.
+        """
+        versions = [
+            datastore_models.DBDatastoreVersion.create(
+                id=str(uuid.uuid4()), name=version, image_id='image',
+                packages='', datastore_id=self.datastore.id,
+                manager='mysql', version=version,
+                registry_ext="registry_ext", repl_strategy="repl_strategy",
+                active=1)
+            for version in ('8.4', '9.0')]
+        instance_model = DBInstance(
+            InstanceTasks.NONE,
+            id=str(uuid.uuid4()),
+            name="TestRefusedUpgrade",
+            datastore_version_id=versions[0].id)
+        instance_model.set_task_status(InstanceTasks.NONE)
+        instance_model.save()
+        instance_status = InstanceServiceStatus(
+            ServiceStatuses.RUNNING,
+            id=str(uuid.uuid4()),
+            instance_id=instance_model.id)
+        instance_status.save()
+        instance = models.load_instance(models.Instance, self.context,
+                                        instance_model.id)
+
+        try:
+            self.assertRaises(exception.BadRequest, instance.upgrade,
+                              versions[1])
+
+            record = DBInstance.find_by(id=instance_model.id)
+            self.assertEqual(versions[0].id, record.datastore_version_id)
+            self.assertEqual(InstanceTasks.NONE, record.task_status)
+            self.assertFalse(task_upgrade.called)
+        finally:
+            instance_status.delete()
+            instance_model.delete()
+            for version in versions:
+                version.delete()
+
 
 class TestInstanceResizeVolume(trove_testtools.TestCase):
     """The API accepts the current size, the retry of a resize whose

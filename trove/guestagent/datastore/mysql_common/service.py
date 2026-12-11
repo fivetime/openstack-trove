@@ -901,9 +901,8 @@ class BaseMySqlApp(service.BaseDbApp):
         """Upgrade the database."""
         new_version = upgrade_info.get('datastore_version')
 
-        guestagent_utils.prevent_major_version_upgrade(
-            CONF.datastore_version,
-            new_version)
+        utils.check_upgrade_version(
+            CONF.datastore_manager, CONF.datastore_version, new_version)
 
         LOG.info('Stopping db container for upgrade')
         self.stop_db()
