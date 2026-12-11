@@ -466,12 +466,24 @@ class API(object):
                    upgrade_info=upgrade_info)
 
     def upgrade(self, upgrade_info):
-        """Upgrade database service."""
+        """Upgrade database service.
+
+        A call, not a cast: the guest answers when the database runs the
+        new version, or with the reason it does not. After a cast the
+        task manager waited for a healthy database at once, and a
+        heartbeat sent before the guest stopped the old database ended
+        the upgrade there: the instance was shown done while its
+        database was still being replaced, and a refusal of the guest
+        went unseen. The guest pulls the new image, then waits for the
+        database as long as state_change_wait_time.
+        """
         LOG.debug("Sending the call to upgrade database service.")
         version = self.API_BASE_VERSION
 
-        return self._cast("upgrade", version=version,
-                          upgrade_info=upgrade_info)
+        return self._call("upgrade",
+                          self.agent_high_timeout +
+                          CONF.state_change_wait_time,
+                          version=version, upgrade_info=upgrade_info)
 
     def restart(self):
         """Restart the database server."""

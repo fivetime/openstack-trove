@@ -1897,6 +1897,30 @@ class BuiltInstanceTasksTest(trove_testtools.TestCase):
         self.assertIn('Upgrade to 12.3 failed: Database service error',
                       mock_fault.call_args[0][1])
 
+    @patch('trove.instance.models.save_instance_fault')
+    @patch('trove.taskmanager.models.BuiltInstanceTasks.update_db')
+    @patch('trove.taskmanager.models.BuiltInstanceTasks.set_service_status')
+    @patch('trove.taskmanager.models.BuiltInstanceTasks.is_service_healthy')
+    def test_upgrade_refused_by_the_guest(self, mock_check, mock_setstatus,
+                                          mock_update_db, mock_fault):
+        """The guest's answer comes before any wait for a healthy
+        database: a guest that refuses, its database still running, is
+        not taken for an upgrade done.
+        """
+        dsv = MagicMock()
+        dsv.configure_mock(name='12.3', version='12.3')
+        self.instance_task._guest.pre_upgrade.return_value = {}
+        self.instance_task._guest.upgrade.side_effect = GuestError(
+            original_message='Major version upgrade is not allowed')
+
+        self.assertRaises(GuestError, self.instance_task.upgrade, dsv)
+
+        mock_check.assert_not_called()
+        mock_update_db.assert_called_once_with(
+            task_status=InstanceTasks.BUILDING_ERROR_SERVER)
+        self.assertIn('Major version upgrade is not allowed',
+                      mock_fault.call_args[0][1])
+
     def test_fix_device_path(self):
         self.assertEqual("/dev/vdb", self.instance_task.
                          _fix_device_path("vdb"))

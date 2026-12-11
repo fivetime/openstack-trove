@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    The task manager now waits for the guest's answer to an upgrade (a
+    call, no more a cast) before it waits for a healthy database. A
+    heartbeat sent before the guest stopped the old database could end
+    the upgrade at once: the instance was shown ACTIVE and HEALTHY at the
+    new version while its database was still being replaced, an action
+    then (a configuration attached) failed, and in a cluster's rolling
+    upgrade the next member was upgraded while the previous one was down.
+    A guest that refuses the upgrade now fails it, with a fault, in place
+    of an upgrade shown done. The call waits as long as
+    ``agent_call_high_timeout`` and ``state_change_wait_time`` together.

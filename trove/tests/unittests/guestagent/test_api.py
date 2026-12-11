@@ -96,6 +96,35 @@ class GuestAPIPrepareTest(trove_testtools.TestCase):
             self.assertNotIn('properties', cast.call_args.kwargs)
 
 
+class GuestAPIUpgradeTest(trove_testtools.TestCase):
+    def setUp(self):
+        super(GuestAPIUpgradeTest, self).setUp()
+        patcher = mock.patch(
+            'trove.instance.models.get_instance_message_partition',
+            return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @mock.patch.object(api.API, '_cast')
+    @mock.patch.object(api.API, '_call')
+    @mock.patch.object(api.API, 'get_client')
+    def test_upgrade_waits_for_the_guest(self, get_client, call, cast):
+        """The upgrade is a call: the task manager hears when the guest
+        is done, or why it is not, before it waits for a healthy
+        database.
+        """
+        self.patch_conf_property('agent_call_high_timeout', 180)
+        self.patch_conf_property('state_change_wait_time', 600)
+        guest = api.API(mock.Mock(), 'instance-id')
+
+        guest.upgrade({'datastore_version': '12.3'})
+
+        cast.assert_not_called()
+        call.assert_called_once_with(
+            'upgrade', 780, version=mock.ANY,
+            upgrade_info={'datastore_version': '12.3'})
+
+
 class GuestAPIMessagePartitionTest(trove_testtools.TestCase):
     """A guest on a guest message partition is reached through its broker."""
 
