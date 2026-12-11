@@ -17,6 +17,7 @@ from sqlalchemy.sql.expression import text
 
 from oslo_log import log as logging
 from oslo_utils.excutils import save_and_reraise_exception
+from oslo_utils import strutils
 from trove.common import cfg
 from trove.common import constants
 from trove.guestagent.datastore.group_replication import service as \
@@ -52,6 +53,42 @@ class MySqlApp(service.BaseMySqlApp):
 
     def __init__(self, status, docker_client):
         super(MySqlApp, self).__init__(status, docker_client)
+
+    # The option that loads the authentication plugin of that name. Only
+    # MySQL 8.4 knows it: it has the plugin and does not load it. Before
+    # 8.4 the plugin is always loaded, from 9.0 it is gone, and either
+    # server does not start with the option in its configuration.
+    NATIVE_PASSWORD = 'mysql_native_password'
+
+    def _takes_native_password(self):
+        version = semantic_version.Version.coerce(CONF.datastore_version)
+        return (semantic_version.Version('8.4.0') <= version <
+                semantic_version.Version('9.0.0'))
+
+    def _with_native_password(self, overrides):
+        """The overrides, with the plugin's option as the server reads it.
+
+        The server takes ON and OFF and does not start with true or yes,
+        so whatever was asked is written as one of the two.
+        """
+        if not overrides or self.NATIVE_PASSWORD not in overrides:
+            return overrides
+        overrides = dict(overrides)
+        asked = overrides.pop(self.NATIVE_PASSWORD)
+        if self._takes_native_password():
+            overrides[self.NATIVE_PASSWORD] = (
+                'ON' if strutils.bool_from_string(asked) else 'OFF')
+        return overrides
+
+    def update_overrides(self, overrides):
+        super(MySqlApp, self).update_overrides(
+            self._with_native_password(overrides))
+
+    def apply_overrides(self, overrides):
+        # Read when the server starts: there is no variable to set.
+        super(MySqlApp, self).apply_overrides(
+            {k: v for k, v in (overrides or {}).items()
+             if k != self.NATIVE_PASSWORD})
 
     def _get_gtid_executed(self):
         with mysql_util.SqlClient(self.get_engine()) as client:

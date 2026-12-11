@@ -593,6 +593,11 @@
       "type": "integer"
     },
     {
+      "name": "mysql_native_password",
+      "restart_required": true,
+      "type": "string"
+    },
+    {
       "name": "performance_schema",
       "restart_required": true,
       "type": "boolean"
