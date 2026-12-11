@@ -312,9 +312,8 @@ class BaseMySqlAdmin(object, metaclass=abc.ABCMeta):
             for count, database in enumerate(database_names):
                 if limit is not None and count >= limit:
                     break
-                mysql_db = models.MySQLSchema(name=database[0],
-                                              character_set=database[1],
-                                              collate=database[2])
+                mysql_db = models.MySQLSchema.as_the_server_has_it(
+                    database[0], database[1], database[2])
                 next_marker = mysql_db.name
                 databases.append(mysql_db.serialize())
 

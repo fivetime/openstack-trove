@@ -16,6 +16,7 @@
 
 from trove.tests.unittests import trove_testtools
 
+from trove.common.db import models
 from trove.common.db.mysql.models import MySQLSchema
 
 
@@ -68,3 +69,24 @@ class TestMySQLSchema(trove_testtools.TestCase):
                 self.schema._is_valid_schema_name(name),
                 msg=f"'{name}'",
             )
+
+    def test_a_database_that_is_there_has_what_the_server_says(self):
+        # The default collation of MariaDB from 11.5 on is not in the list
+        # a request is checked against.
+        self.assertRaises(ValueError, MySQLSchema, name='d',
+                          character_set='utf8mb4',
+                          collate='utf8mb4_uca1400_ai_ci')
+        schema = MySQLSchema.as_the_server_has_it(
+            'd', 'utf8mb4', 'utf8mb4_uca1400_ai_ci')
+        self.assertEqual(
+            {'_name': 'd', '_character_set': 'utf8mb4',
+             '_collate': 'utf8mb4_uca1400_ai_ci'},
+            {k: v for k, v in schema.serialize().items()
+             if k in ('_name', '_character_set', '_collate')})
+        self.assertEqual('utf8mb4_uca1400_ai_ci', schema.collate)
+        self.assertEqual('utf8mb4', schema.character_set)
+        # As the API reads what the guest sends.
+        back = models.DatastoreSchema.deserialize(schema.serialize(),
+                                                  verify=False)
+        self.assertEqual('utf8mb4_uca1400_ai_ci', back.collate)
+        self.assertEqual('utf8mb4', back.character_set)

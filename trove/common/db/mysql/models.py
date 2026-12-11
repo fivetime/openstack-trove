@@ -51,6 +51,20 @@ class MySQLSchema(models.DatastoreSchema):
             if character_set:
                 self.character_set = character_set
 
+    @classmethod
+    def as_the_server_has_it(cls, name, character_set, collate):
+        """A database that is there, with what the server says of it.
+
+        The lists of character sets and collations are what a request is
+        checked against; they are those of an older MySQL, and a server has
+        others (utf8mb4_uca1400_ai_ci, the default of MariaDB from 11.5
+        on). What exists is not refused for it.
+        """
+        schema = cls(name=name)
+        schema._character_set = character_set
+        schema._collate = collate
+        return schema
+
     @property
     def _max_schema_name_length(self):
         return 64

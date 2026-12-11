@@ -1,0 +1,12 @@
+---
+fixes:
+  - |
+    MySQL and MariaDB: listing the databases of an instance failed with
+    ``'utf8mb4_uca1400_ai_ci' not a valid collation`` (HTTP 400) as soon as
+    one database had a collation that is not in Trove's list. A database made
+    with SQL has the default collation of the server, which is
+    ``utf8mb4_uca1400_ai_ci`` for MariaDB 11.5 and later, so one ``CREATE
+    DATABASE`` hid every database of the instance from the API. The list is
+    what a request is checked against; a database that exists is now listed
+    with the character set and collation the server reports. Creating a
+    database through the API with such a collation is still refused.
