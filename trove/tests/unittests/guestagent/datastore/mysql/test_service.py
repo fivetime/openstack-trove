@@ -159,3 +159,27 @@ class UpgradeVersionTest(trove_testtools.TestCase):
 
         self.started.assert_called_once_with(update_db=True,
                                              ds_version='8.4')
+
+
+class SecureTest(trove_testtools.TestCase):
+    """The statements of secure() carry the new password of os_admin."""
+
+    def setUp(self):
+        super(SecureTest, self).setUp()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(common_service.BaseMySqlApp, '__init__',
+                          return_value=None).start()
+        for name in ('get_auth_password', 'save_password',
+                     '_create_admin_user', '_remove_anonymous_user'):
+            mock.patch.object(common_service.BaseMySqlApp, name).start()
+        mock.patch.object(common_service.mysql_util, 'SqlClient').start()
+        self.create_engine = mock.patch.object(
+            common_service.sqlalchemy, 'create_engine').start()
+        self.app = common_service.BaseMySqlApp(None, None)
+
+    def test_secure_does_not_log_its_statements(self):
+        self.app.secure()
+
+        self.assertEqual(2, self.create_engine.call_count)
+        for call in self.create_engine.call_args_list:
+            self.assertFalse(call.kwargs.get('echo'))

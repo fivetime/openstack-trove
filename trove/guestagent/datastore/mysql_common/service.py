@@ -568,15 +568,16 @@ class BaseMySqlApp(service.BaseDbApp):
         root_pass = self.get_auth_password(file="root.cnf")
         admin_password = utils.generate_random_password()
 
+        # No echo: the statements carry the new password (the engine of
+        # get_engine echoes as sql_query_logging says).
         engine = sqlalchemy.create_engine(
-            CONNECTION_STR_FORMAT % ('root', root_pass), echo=True)
+            CONNECTION_STR_FORMAT % ('root', root_pass))
         with mysql_util.SqlClient(engine) as client:
             self._create_admin_user(client, admin_password)
 
         engine = sqlalchemy.create_engine(
             CONNECTION_STR_FORMAT % (ADMIN_USER_NAME,
-                                     urllib.parse.quote(admin_password)),
-            echo=True)
+                                     urllib.parse.quote(admin_password)))
         with mysql_util.SqlClient(engine, use_flush=True) as client:
             self._remove_anonymous_user(client)
 
