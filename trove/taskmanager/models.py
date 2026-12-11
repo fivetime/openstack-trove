@@ -1629,6 +1629,12 @@ class BuiltInstanceTasks(Instance, NotifyMixin, ConfigurationMixin):
             LOG.error('Failed to upgrade instance %s, error: %s', self.id, e)
             self.update_db(
                 task_status=inst_models.InstanceTasks.BUILDING_ERROR_SERVER)
+            # The fault says what failed, and the error notification goes
+            # out in place of the end one (the caller's EndNotification).
+            inst_models.save_instance_fault(
+                self.id, 'Upgrade to %s failed: %s' % (
+                    datastore_version.name, e), traceback.format_exc())
+            raise
 
     def _fix_device_path(self, device):
         """Get correct device path.

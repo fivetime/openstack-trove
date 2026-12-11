@@ -1,0 +1,15 @@
+---
+fixes:
+  - |
+    An upgrade in place is now refused by the API, before the record of the
+    instance changes, when it could not end well: an instance that is busy
+    or not healthy (422, as for the other actions), a member of a cluster
+    (the cluster is upgraded, not its members), a replica or a primary with
+    replicas, a datastore version of another manager or on another guest
+    image (the upgrade keeps the server), and a datastore whose guest agent
+    has no upgrade (MongoDB, Cassandra, CouchDB, Couchbase, Vertica, Db2),
+    which was shown as upgraded while its database stayed as it was. Redis,
+    Valkey and KeyDB instances may go up to a newer version, not back.
+  - |
+    A failed upgrade now leaves a fault on the instance ("Upgrade to <version>
+    failed: ...") and sends the error notification in place of the end one.

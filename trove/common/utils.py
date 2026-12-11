@@ -489,10 +489,11 @@ def filter_nova_tags(tags):
 # the first group want a dump and a load, or a tool of their own, between
 # two major versions. MariaDB upgrades the data directory of any older
 # version when it starts on it (the agent starts it with
-# MARIADB_AUTO_UPGRADE), and cannot open that of a newer one. The agents of
-# the other datastores take the version they are given.
+# MARIADB_AUTO_UPGRADE), and cannot open that of a newer one; Redis and its
+# forks read the files of an older version, not always those of a newer
+# one. The agents of the other datastores have no upgrade.
 UPGRADE_INSIDE_MAJOR = ('mysql', 'percona', 'pxc', 'postgresql')
-UPGRADE_UPWARD = ('mariadb',)
+UPGRADE_UPWARD = ('mariadb', 'redis', 'valkey', 'keydb')
 
 
 def check_upgrade_version(manager, current, target):
@@ -503,6 +504,10 @@ def check_upgrade_version(manager, current, target):
     instance, the guest agent before it stops the database: the agent is
     cast to, so what it refuses is not seen by anyone.
     """
+    if manager not in UPGRADE_INSIDE_MAJOR + UPGRADE_UPWARD:
+        raise exception.BadRequest(
+            _("A %(manager)s instance cannot be upgraded in place.") %
+            {'manager': manager})
     try:
         old = semantic_version.Version.coerce(str(current))
         new = semantic_version.Version.coerce(str(target))
@@ -517,3 +522,30 @@ def check_upgrade_version(manager, current, target):
             _("A %(manager)s instance cannot go back to an older version: "
               "%(old)s -> %(new)s") %
             {'manager': manager, 'old': current, 'new': target})
+
+
+def check_upgrade_target(current, target):
+    """Raise BadRequest when what runs on ``current`` (a datastore version)
+    cannot be upgraded in place to ``target``.
+
+    An upgrade in place changes the database, not the server: the guest
+    agent starts the database of the new version on the server it is on.
+    A version of another manager, or whose guest image is another, would
+    leave the record of the instance describing a server it does not have
+    (its rebuild, its replicas and its restores would take the image of the
+    new version).
+    """
+    if target.manager != current.manager:
+        raise exception.BadRequest(
+            _("Datastore version %(new)s has another manager (%(manager)s) "
+              "than %(old)s.") %
+            {'new': target.name, 'manager': target.manager,
+             'old': current.name})
+    tags = sorted(filter(None, (current.image_tags or '').split(',')))
+    new_tags = sorted(filter(None, (target.image_tags or '').split(',')))
+    if target.image_id != current.image_id or new_tags != tags:
+        raise exception.BadRequest(
+            _("Datastore version %(new)s runs on another guest image than "
+              "%(old)s: an upgrade in place keeps the server.") %
+            {'new': target.name, 'old': current.name})
+    check_upgrade_version(current.manager, current.version, target.version)

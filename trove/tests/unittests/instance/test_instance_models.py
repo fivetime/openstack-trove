@@ -571,6 +571,10 @@ class CreateInstanceTest(trove_testtools.TestCase):
 
 
 class TestInstanceUpgrade(trove_testtools.TestCase):
+    """What an instance may be upgraded in place to, asked before its
+    record takes the new version: the guest agent is cast to, and what it
+    refuses is not seen by anyone.
+    """
 
     def setUp(self):
         self.context = trove_testtools.TroveTestContext(self, is_admin=True)
@@ -580,27 +584,9 @@ class TestInstanceUpgrade(trove_testtools.TestCase):
             name='test' + str(uuid.uuid4()),
             default_version_id=str(uuid.uuid4()))
 
-        self.datastore_version1 = datastore_models.DBDatastoreVersion.create(
-            id=self.datastore.default_version_id,
-            name='name' + str(uuid.uuid4()),
-            image_id='old_image',
-            packages=str(uuid.uuid4()),
-            datastore_id=self.datastore.id,
-            manager='test',
-            registry_ext="registry_ext",
-            repl_strategy="repl_strategy",
-            active=1)
-
-        self.datastore_version2 = datastore_models.DBDatastoreVersion.create(
-            id=str(uuid.uuid4()),
-            name='name' + str(uuid.uuid4()),
-            image_id='new_image',
-            packages=str(uuid.uuid4()),
-            datastore_id=self.datastore.id,
-            manager='test',
-            registry_ext="registry_ext",
-            repl_strategy="repl_strategy",
-            active=1)
+        self.datastore_version1 = self._version(
+            '11.4', id=self.datastore.default_version_id)
+        self.datastore_version2 = self._version('12.3')
 
         self.safe_nova_client = clients.create_nova_client
         clients.create_nova_client = nova.fake_create_nova_client
@@ -613,38 +599,66 @@ class TestInstanceUpgrade(trove_testtools.TestCase):
         clients.create_nova_client = self.safe_nova_client
         super(TestInstanceUpgrade, self).tearDown()
 
+    def _version(self, version, manager='mariadb', image_id='image',
+                 image_tags='trove-incus,fivetime', id=None):
+        return datastore_models.DBDatastoreVersion.create(
+            id=id or str(uuid.uuid4()),
+            name='name' + str(uuid.uuid4()),
+            version=version,
+            image_id=image_id,
+            image_tags=image_tags,
+            packages=str(uuid.uuid4()),
+            datastore_id=self.datastore.id,
+            manager=manager,
+            registry_ext="registry_ext",
+            repl_strategy="repl_strategy",
+            active=1)
+
+    def _instance(self, version=None, task=InstanceTasks.NONE, **fields):
+        """An instance at ``version`` (the first one by default), loaded."""
+        db_info = DBInstance(
+            task,
+            id=str(uuid.uuid4()),
+            name="TestUpgradeInstance",
+            datastore_version_id=(version or self.datastore_version1).id,
+            server_status='ACTIVE',
+            **fields)
+        db_info.set_task_status(task)
+        db_info.save()
+        self.addCleanup(db_info.delete)
+        status = InstanceServiceStatus(
+            ServiceStatuses.HEALTHY,
+            id=str(uuid.uuid4()),
+            instance_id=db_info.id)
+        status.save()
+        self.addCleanup(status.delete)
+        nova = Mock()
+        nova.servers.get.return_value = Mock(status='ACTIVE')
+        with patch.object(clients, 'create_nova_client', return_value=nova):
+            return models.load_instance(models.Instance, self.context,
+                                        db_info.id)
+
+    def _refused(self, instance, version, error=exception.BadRequest,
+                 match=''):
+        self.assertRaisesRegex(error, match, instance.upgrade, version)
+        record = DBInstance.find_by(id=instance.id)
+        self.assertEqual(instance.db_info.datastore_version_id,
+                         record.datastore_version_id)
+
     @patch('trove.common.clients.create_neutron_client')
     @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
     @patch.object(task_api.API, 'upgrade')
     @patch('trove.tests.fakes.nova.LOG')
     def test_upgrade(self, mock_logging, task_upgrade, mock_neutron_client):
-        instance_model = DBInstance(
-            InstanceTasks.NONE,
-            id=str(uuid.uuid4()),
-            name="TestUpgradeInstance",
-            datastore_version_id=self.datastore_version1.id)
-        instance_model.set_task_status(InstanceTasks.NONE)
-        instance_model.save()
-        instance_status = InstanceServiceStatus(
-            ServiceStatuses.RUNNING,
-            id=str(uuid.uuid4()),
-            instance_id=instance_model.id)
-        instance_status.save()
-        self.assertIsNotNone(instance_model)
-        instance = models.load_instance(models.Instance, self.context,
-                                        instance_model.id)
+        instance = self._instance()
 
-        try:
-            instance.upgrade(self.datastore_version2)
+        instance.upgrade(self.datastore_version2)
 
-            self.assertEqual(self.datastore_version2.id,
-                             instance.db_info.datastore_version_id)
-            self.assertEqual(InstanceTasks.UPGRADING,
-                             instance.db_info.task_status)
-            self.assertTrue(task_upgrade.called)
-        finally:
-            instance_status.delete()
-            instance_model.delete()
+        self.assertEqual(self.datastore_version2.id,
+                         instance.db_info.datastore_version_id)
+        self.assertEqual(InstanceTasks.UPGRADING,
+                         instance.db_info.task_status)
+        self.assertTrue(task_upgrade.called)
 
     @patch('trove.common.clients.create_neutron_client')
     @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
@@ -653,45 +667,70 @@ class TestInstanceUpgrade(trove_testtools.TestCase):
     def test_refused_upgrade_leaves_the_record(self, mock_logging,
                                                task_upgrade,
                                                mock_neutron_client):
-        """The guest agent is cast to: a version it would refuse must not
-        get as far as the record of the instance.
-        """
-        versions = [
-            datastore_models.DBDatastoreVersion.create(
-                id=str(uuid.uuid4()), name=version, image_id='image',
-                packages='', datastore_id=self.datastore.id,
-                manager='mysql', version=version,
-                registry_ext="registry_ext", repl_strategy="repl_strategy",
-                active=1)
-            for version in ('8.4', '9.0')]
-        instance_model = DBInstance(
-            InstanceTasks.NONE,
-            id=str(uuid.uuid4()),
-            name="TestRefusedUpgrade",
-            datastore_version_id=versions[0].id)
-        instance_model.set_task_status(InstanceTasks.NONE)
-        instance_model.save()
-        instance_status = InstanceServiceStatus(
-            ServiceStatuses.RUNNING,
-            id=str(uuid.uuid4()),
-            instance_id=instance_model.id)
-        instance_status.save()
-        instance = models.load_instance(models.Instance, self.context,
-                                        instance_model.id)
+        instance = self._instance(self.datastore_version2)
 
-        try:
-            self.assertRaises(exception.BadRequest, instance.upgrade,
-                              versions[1])
+        self._refused(instance, self.datastore_version1,
+                      match='cannot go back')
 
-            record = DBInstance.find_by(id=instance_model.id)
-            self.assertEqual(versions[0].id, record.datastore_version_id)
-            self.assertEqual(InstanceTasks.NONE, record.task_status)
-            self.assertFalse(task_upgrade.called)
-        finally:
-            instance_status.delete()
-            instance_model.delete()
-            for version in versions:
-                version.delete()
+        record = DBInstance.find_by(id=instance.id)
+        self.assertEqual(InstanceTasks.NONE, record.task_status)
+        self.assertFalse(task_upgrade.called)
+
+    @patch('trove.common.clients.create_neutron_client')
+    @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
+    @patch.object(task_api.API, 'upgrade')
+    @patch('trove.tests.fakes.nova.LOG')
+    def test_another_guest_image_is_refused(self, mock_logging, task_upgrade,
+                                            mock_neutron_client):
+        for other in (self._version('12.3', image_tags='trove-kata,fivetime'),
+                      self._version('12.3', image_id='another')):
+            self.addCleanup(other.delete)
+            self._refused(self._instance(), other, match='another guest image')
+        self.assertFalse(task_upgrade.called)
+
+    @patch('trove.common.clients.create_neutron_client')
+    @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
+    @patch.object(task_api.API, 'upgrade')
+    @patch('trove.tests.fakes.nova.LOG')
+    def test_a_busy_instance_is_refused(self, mock_logging, task_upgrade,
+                                        mock_neutron_client):
+        instance = self._instance(task=InstanceTasks.RESIZING)
+
+        self._refused(instance, self.datastore_version2,
+                      error=exception.UnprocessableEntity,
+                      match='not currently available')
+        self.assertFalse(task_upgrade.called)
+
+    @patch('trove.common.clients.create_neutron_client')
+    @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
+    @patch.object(task_api.API, 'upgrade')
+    @patch('trove.tests.fakes.nova.LOG')
+    def test_a_cluster_member_is_refused(self, mock_logging, task_upgrade,
+                                         mock_neutron_client):
+        instance = self._instance(cluster_id=str(uuid.uuid4()))
+
+        self._refused(instance, self.datastore_version2,
+                      match='member of a cluster')
+        self.assertFalse(task_upgrade.called)
+
+    @patch('trove.common.clients.create_neutron_client')
+    @patch.object(task_api.API, 'get_client', Mock(return_value=Mock()))
+    @patch.object(task_api.API, 'upgrade')
+    @patch('trove.tests.fakes.nova.LOG')
+    def test_a_replica_and_its_primary_are_refused(self, mock_logging,
+                                                   task_upgrade,
+                                                   mock_neutron_client):
+        primary = self._instance()
+        replica = self._instance(slave_of_id=primary.id)
+
+        self._refused(replica, self.datastore_version2, match='replicat')
+        nova = Mock()
+        nova.servers.get.return_value = Mock(status='ACTIVE')
+        with patch.object(clients, 'create_nova_client', return_value=nova):
+            primary = models.load_instance(models.Instance, self.context,
+                                           primary.id)
+        self._refused(primary, self.datastore_version2, match='replicat')
+        self.assertFalse(task_upgrade.called)
 
 
 class TestInstanceResizeVolume(trove_testtools.TestCase):

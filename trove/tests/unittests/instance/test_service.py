@@ -173,26 +173,29 @@ class TestInstanceController(trove_testtools.TestCase):
     def test_update_datastore_version(self, mock_get_rpc_client,
                                       mock_create_nova_client,
                                       mock_load_addresses):
-        # Create an instance in db.
+        # Create an instance in db: an upgrade wants it active and healthy.
+        mock_create_nova_client.return_value.servers.get.return_value = (
+            mock.MagicMock(status='ACTIVE'))
         instance = ins_models.DBInstance.create(
             name=self.random_name('instance'),
             flavor_id=self.random_uuid(),
             tenant_id=self.random_uuid(),
             volume_size=1,
             datastore_version_id=self.ds_version_imageid.id,
-            task_status=ins_models.InstanceTasks.BUILDING,
+            task_status=ins_models.InstanceTasks.NONE,
             compute_instance_id=self.random_uuid()
         )
         ins_models.InstanceServiceStatus.create(
             instance_id=instance.id,
-            status=srvstatus.ServiceStatuses.NEW
+            status=srvstatus.ServiceStatuses.HEALTHY
         )
 
-        # Create a new datastore version in db.
+        # Create a new datastore version in db, on the same guest image (an
+        # upgrade in place keeps the server).
         new_version_name = self.random_name('version')
         ds_models.update_datastore_version(
             self.ds_name, new_version_name,
-            'mysql', self.random_uuid(), [], '', 1
+            'mysql', self.ds_version_imageid.image_id, [], '', 1
         )
         new_ds_version = ds_models.DatastoreVersion.load(
             self.ds, new_version_name)

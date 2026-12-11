@@ -255,12 +255,72 @@ class TestCheckUpgradeVersion(trove_testtools.TestCase):
                               utils.check_upgrade_version, 'mariadb', old,
                               new)
 
-    def test_the_others_and_what_is_not_a_version_are_left_alone(self):
-        for manager, old, new in (('redis', '7.2', '8.0'),
-                                  ('mongodb', '8.0', '7.0'),
-                                  ('mysql', None, '8.4'),
-                                  ('mysql', 'latest', '8.4')):
-            utils.check_upgrade_version(manager, old, new)
+    def test_redis_and_its_forks_go_up_only(self):
+        for manager in ('redis', 'valkey', 'keydb'):
+            utils.check_upgrade_version(manager, '7.2', '8.0')
+            self.assertRaises(exception.BadRequest,
+                              utils.check_upgrade_version, manager, '8.0',
+                              '7.2')
+
+    def test_the_others_have_no_upgrade(self):
+        for manager in ('mongodb', 'cassandra', 'couchdb', 'couchbase',
+                        'vertica', 'db2', 'test'):
+            self.assertRaises(exception.BadRequest,
+                              utils.check_upgrade_version, manager, '7.0',
+                              '7.0.1')
+
+    def test_what_is_not_a_version_is_left_alone(self):
+        for old in (None, 'latest'):
+            utils.check_upgrade_version('mysql', old, '8.4')
+
+
+class TestCheckUpgradeTarget(trove_testtools.TestCase):
+    """The version an instance may be upgraded to: the same manager on the
+    same guest image.
+    """
+
+    @staticmethod
+    def _version(name, version, manager='mariadb', image_id=None,
+                 image_tags='trove-incus,fivetime'):
+        return Mock(spec=['name', 'version', 'manager', 'image_id',
+                          'image_tags'], name=name, version=version,
+                    manager=manager, image_id=image_id,
+                    image_tags=image_tags)
+
+    def _named(self, *args, **kwargs):
+        v = self._version(*args, **kwargs)
+        v.name = args[0]
+        return v
+
+    def test_the_same_images(self):
+        utils.check_upgrade_target(
+            self._named('11.4-incus', '11.4'),
+            self._named('12.3-incus', '12.3',
+                        image_tags='fivetime,trove-incus'))
+
+    def test_another_platform_is_refused(self):
+        for target in (self._named('12.3-kata', '12.3',
+                                   image_tags='trove-kata,fivetime'),
+                       self._named('12.3', '12.3',
+                                   image_tags='trove,fivetime'),
+                       self._named('12.3-incus', '12.3', image_id='an-id')):
+            self.assertRaisesRegex(
+                exception.BadRequest, 'another guest image',
+                utils.check_upgrade_target,
+                self._named('11.4-incus', '11.4'), target)
+
+    def test_another_manager_is_refused(self):
+        self.assertRaisesRegex(
+            exception.BadRequest, 'another manager',
+            utils.check_upgrade_target,
+            self._named('8.4-incus', '8.4', manager='mysql'),
+            self._named('8.4-gr', '8.4', manager='group_replication'))
+
+    def test_the_version_rule_still_holds(self):
+        self.assertRaises(
+            exception.BadRequest, utils.check_upgrade_target,
+            self._named('12.3-incus', '12.3'),
+            self._named('11.8-incus', '11.8'))
 
 
 class TestSupportsIncrementalBackup(trove_testtools.TestCase):

@@ -2047,9 +2047,17 @@ class Instance(BuiltInstance):
         # Before the record takes the new version: the guest agent is cast
         # to, and an upgrade it refused left an instance that said it was
         # at a version its database was not at.
-        utils.check_upgrade_version(
-            self.ds_version.manager, self.ds_version.version,
-            datastore_version.version)
+        self.validate_can_perform_action()
+        if self.cluster_id:
+            raise exception.BadRequest(
+                _("Instance %s is a member of a cluster: the cluster is "
+                  "upgraded, not its members.") % self.id)
+        if self.slave_of_id or self.slaves:
+            raise exception.BadRequest(
+                _("Instance %s replicates or is replicated: a primary and "
+                  "its replicas would be at two versions. Detach the "
+                  "replicas first.") % self.id)
+        utils.check_upgrade_target(self.ds_version, datastore_version)
         self.update_db(datastore_version_id=datastore_version.id,
                        task_status=InstanceTasks.UPGRADING)
         task_api.API(self.context).upgrade(self.id,

@@ -1875,6 +1875,28 @@ class BuiltInstanceTasksTest(trove_testtools.TestCase):
         self.instance_task._guest.upgrade.assert_called_once_with(
             {'datastore_version': 'new_version'})
 
+    @patch('trove.instance.models.save_instance_fault')
+    @patch('trove.taskmanager.models.BuiltInstanceTasks.update_db')
+    @patch('trove.taskmanager.models.BuiltInstanceTasks.set_service_status')
+    @patch('trove.taskmanager.models.BuiltInstanceTasks.is_service_healthy')
+    def test_failed_upgrade_says_so(self, mock_check, mock_setstatus,
+                                    mock_update_db, mock_fault):
+        """A failed upgrade leaves a fault and raises, so that the error
+        notification goes out in place of the end one.
+        """
+        dsv = MagicMock()
+        dsv.configure_mock(name='12.3', version='12.3')
+        mock_check.side_effect = TroveError('Database service error')
+        self.instance_task._guest.pre_upgrade.return_value = {}
+
+        self.assertRaises(TroveError, self.instance_task.upgrade, dsv)
+
+        mock_update_db.assert_called_once_with(
+            task_status=InstanceTasks.BUILDING_ERROR_SERVER)
+        self.assertEqual(self.instance_task.id, mock_fault.call_args[0][0])
+        self.assertIn('Upgrade to 12.3 failed: Database service error',
+                      mock_fault.call_args[0][1])
+
     def test_fix_device_path(self):
         self.assertEqual("/dev/vdb", self.instance_task.
                          _fix_device_path("vdb"))
