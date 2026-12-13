@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    Restoring a PostgreSQL backup no longer fails when the instance it was
+    taken from had a configuration group raising ``max_connections``,
+    ``max_worker_processes``, ``max_wal_senders``,
+    ``max_prepared_transactions`` or ``max_locks_per_transaction``, and the
+    new instance has not. The guest agent recovers the data with what the
+    backup needs and then restarts the database with the new instance's own
+    settings.
+  - |
+    Promoting a PostgreSQL replica no longer fails when the replica has the
+    replication user of its old primary and not the file with its password,
+    which is the case of the first replica of an instance.

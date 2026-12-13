@@ -12,6 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 import os
+import re
 
 from oslo_log import log as logging
 import psycopg2
@@ -54,6 +55,15 @@ CNF_INCLUDE_DIR = '/etc/postgresql/conf.d'
 HBA_CONFIG_FILE = '/etc/postgresql/pg_hba.conf'
 # The same with the path in archive_command config option.
 WAL_ARCHIVE_DIR = '/var/lib/postgresql/data/wal_archive'
+# The settings a recovery may not have less of than the server the WAL comes
+# from: the name in the control file and the WAL, the name of the setting.
+RECOVERY_NEEDS = {
+    'max_connections': 'max_connections',
+    'max_worker_processes': 'max_worker_processes',
+    'max_wal_senders': 'max_wal_senders',
+    'max_prepared_xacts': 'max_prepared_transactions',
+    'max_locks_per_xact': 'max_locks_per_transaction',
+}
 
 
 class PgSqlApp(service.BaseDbApp):
@@ -399,6 +409,40 @@ class PgSqlApp(service.BaseDbApp):
             msg = f'Failed to run pg_rewind in container, error: {result}'
             LOG.error(msg)
             raise Exception(msg)
+
+    def settings_for_recovery(self, ds_version):
+        """What the recovery of the data directory needs, by setting.
+
+        A standby or a recovery stops when one of these is lower than on
+        the server the WAL comes from. The server's values are in the
+        control file, as they were when the backup was taken, and in the
+        WAL, as changed afterwards: the highest of them all is returned.
+        """
+        spec = self.container_spec(ds_version)
+        # pg_waldump fails at the end of the last segment, which is not
+        # full; what it printed until there counts.
+        script = (f'pg_controldata -D {self.datadir} || exit 1; '
+                  f'for f in {WAL_ARCHIVE_DIR}/* {self.datadir}/pg_wal/*; do '
+                  'case ${f##*/} in *[!0-9A-F]*) continue;; esac; '
+                  'pg_waldump --rmgr=XLOG $f 2>/dev/null '
+                  '| grep PARAMETER_CHANGE; done; true')
+        output, ret = docker_util.run_container(
+            self.docker_client, spec['image'], 'pg_recovery_settings',
+            volumes=spec['volumes'], user=spec['user'],
+            command=['bash', '-c', script])
+        docker_util.remove_container(self.docker_client,
+                                     name='pg_recovery_settings')
+        if not ret:
+            raise exception.TroveError(
+                "Could not read the control file: %s" % output[-1:])
+
+        needed = {}
+        for line in output:
+            for recorded, setting in RECOVERY_NEEDS.items():
+                for value in re.findall(
+                        r'\b%s(?: setting: *|=)(\d+)' % recorded, line):
+                    needed[setting] = max(needed.get(setting, 0), int(value))
+        return needed
 
     def upgrade(self, upgrade_info):
         """Upgrade the database."""

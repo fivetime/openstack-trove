@@ -267,6 +267,8 @@ class TestPostgresManager(trove_testtools.TestCase):
         # than the member had the recovery aborts.
         from trove.guestagent.datastore.postgres import cluster
         conf = self._settings()
+        self.pg_manager.app.settings_for_recovery.return_value = {
+            'max_wal_senders': 10}
         self.pg_manager._raise_settings_for_recovery()
         conf.apply_system_override.assert_called_once_with(
             {'max_wal_senders': cluster.MAX_WAL_SENDERS}, 'recovery')
@@ -274,6 +276,25 @@ class TestPostgresManager(trove_testtools.TestCase):
             cluster.MAX_WAL_SENDERS,
             cluster.PostgresqlClusterAppMixin._cluster_settings(
                 mock.Mock())['max_wal_senders'])
+
+    def test_a_backup_is_recovered_with_the_settings_it_needs(self):
+        # max_connections was 150 by a configuration group the restored
+        # instance does not have.
+        conf = self._settings()
+        self.pg_manager.app.settings_for_recovery.return_value = {
+            'max_connections': 150, 'max_wal_senders': 30}
+        self.pg_manager._raise_settings_for_recovery('16')
+        self.pg_manager.app.settings_for_recovery.assert_called_once_with(
+            '16')
+        conf.apply_system_override.assert_called_once_with(
+            {'max_connections': 150, 'max_wal_senders': 30}, 'recovery')
+
+    def test_a_backup_is_recovered_when_its_needs_are_not_known(self):
+        conf = self._settings()
+        self.pg_manager.app.settings_for_recovery.side_effect = Exception()
+        self.pg_manager._raise_settings_for_recovery('16')
+        conf.apply_system_override.assert_called_once_with(
+            {'max_wal_senders': 20}, 'recovery')
 
     def test_its_own_settings_once_the_recovery_is_over(self):
         conf = self._settings()

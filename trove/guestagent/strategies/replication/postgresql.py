@@ -77,7 +77,8 @@ class PostgresqlReplicationStreaming(base.Replication):
                 pw = operating_system.read_file(pwfile, as_root=True)
             else:
                 LOG.debug("Found user but not .replpass, recreate")
-                adm_mgr.delete_user(models.PostgreSQLUser(REPL_USER))
+                adm_mgr.delete_user(
+                    models.PostgreSQLUser(REPL_USER).serialize())
                 pw = self._create_replication_user(service, adm_mgr, pwfile)
         else:
             LOG.debug("Found no replicator user, create one")

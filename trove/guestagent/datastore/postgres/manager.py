@@ -211,7 +211,7 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
         command = f"postgres -c config_file={service.CONFIG_FILE}"
         recovering = bool(backup_info) and not snapshot
         if recovering:
-            self._raise_settings_for_recovery()
+            self._raise_settings_for_recovery(ds_version)
         self.app.start_db(ds_version=ds_version, command=command)
         if recovering:
             self._lower_settings_after_recovery()
@@ -237,15 +237,26 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
                 LOG.warning("Extension %s not created in database %s: %s",
                             STAT_STATEMENTS, database, err)
 
-    def _raise_settings_for_recovery(self):
+    def _raise_settings_for_recovery(self, ds_version=None):
         """A recovery stops when a setting is lower than it was on the
         server the WAL comes from ("recovery aborted because of insufficient
         parameter settings"). A backup of a cluster comes from a member,
-        whose wal senders are more than an instance's: an instance
-        recovers a backup with the members' number.
+        whose wal senders are more than an instance's, and one of an
+        instance may come from a configuration group this instance does not
+        have: it recovers with what the backup needs, or at least with the
+        members' wal senders.
         """
+        settings = dict(RECOVERY_SETTINGS)
+        try:
+            for name, value in self.app.settings_for_recovery(
+                    ds_version).items():
+                settings[name] = max(value, settings.get(name, 0))
+        except Exception as err:
+            LOG.warning("Could not tell the settings the backup needs: %s",
+                        err)
+        LOG.info("Recovering the backup with %s", settings)
         self.app.configuration_manager.apply_system_override(
-            RECOVERY_SETTINGS, CNF_RECOVERY)
+            settings, CNF_RECOVERY)
 
     def _lower_settings_after_recovery(self):
         """The instance's own settings once the recovery is over: its
