@@ -476,6 +476,35 @@ common_opts = [
                     'standalone instances whose heartbeat is older than '
                     'agent_heartbeat_expiry, whose servers are looked at '
                     'for a start (instance_repair_start). 0 turns it off.'),
+    cfg.BoolOpt('cluster_repair_evacuate', default=False,
+                help='Have Nova evacuate the server of a cluster member that '
+                     'is quiet to the control plane from a host that is off: '
+                     'its compute service is down, forced_down in Nova, and '
+                     'silent for repair_evacuate_silence seconds. Turn it on '
+                     'only where forced_down is set by a fencing that made '
+                     'sure the host is off: a server that still runs there '
+                     'would write to its volumes beside the new one. Needs '
+                     'disks that outlive the host (shared storage, '
+                     'volumes). A member that stays there after '
+                     'repair_evacuate_attempts is lost, and replaced as '
+                     'cluster_repair_replace lets. A cluster keeps it off '
+                     'with the extended property auto_repair=off.'),
+    cfg.BoolOpt('instance_repair_evacuate', default=False,
+                help='Have Nova evacuate the server of a standalone instance '
+                     'from a host that is off, as cluster_repair_evacuate '
+                     'does for a cluster member, under the same conditions.'),
+    cfg.IntOpt('repair_evacuate_silence', default=120, min=0,
+               help='Seconds the compute service of a host that is '
+                    'forced_down must not have reported before its servers '
+                    'are evacuated: one that still reports runs on a host '
+                    'that is not off. Longer than the report_interval of '
+                    'nova-compute.'),
+    cfg.IntOpt('repair_evacuate_attempts', default=2, min=1,
+               help='Evacuations of a server since its host was last heard '
+                    'from after which the repair gives up on it.'),
+    cfg.IntOpt('repair_evacuate_interval', default=600, min=60,
+               help='Seconds after an evacuation of a server before it is '
+                    'evacuated again if it is still on the host.'),
     cfg.IntOpt('cluster_repair_replace_timeout', default=3600, min=60,
                help='Seconds a replacement has to remove the lost member '
                     'and add the new one before it is given up and told '

@@ -36,6 +36,9 @@ class InstanceRepairTest(test_health.HealthTestBase):
 
     def setUp(self):
         super(InstanceRepairTest, self).setUp()
+        self.prepare()
+
+    def prepare(self):
         self.nova = mock.Mock()
         self.nova.servers.get.return_value = test_repair._server()
         self.nova.services.list.return_value = [test_repair._compute()]

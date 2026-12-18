@@ -1,0 +1,25 @@
+---
+features:
+  - |
+    The task manager has Nova evacuate the server of a cluster member
+    (``cluster_repair_evacuate``) or of a standalone instance
+    (``instance_repair_evacuate``) that is quiet to the control plane from a
+    host that is off. Both are off by default: turn them on only where a
+    fencing that made sure the host is off sets ``forced_down`` on its
+    compute service, and where the disks of the servers outlive the host.
+    The host counts as off when its compute service is down, forced down and
+    has not reported for ``repair_evacuate_silence`` seconds (120). A server
+    stopped through the API is left as it is. After
+    ``repair_evacuate_attempts`` (2) evacuations,
+    ``repair_evacuate_interval`` (600) seconds apart, a cluster member is
+    lost, and replaced when ``cluster_repair_replace`` is on.
+  - |
+    An instance or a cluster member that is quiet on a host whose compute
+    service is down, and that the repair does not bring back, is told of in
+    a warning and in a ``trove.instance.repair.waiting`` or
+    ``trove.cluster.repair.waiting`` notification, once for each reason.
+fixes:
+  - |
+    The repair no longer goes by the status of a server on a host that is
+    down. Nova shows such a server ACTIVE, the last it heard, so the repair
+    took it for one that runs and neither did nor said anything.

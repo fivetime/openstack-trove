@@ -1,0 +1,206 @@
+# Licensed under the Apache License, Version 2.0 (the "License"); you may
+# not use this file except in compliance with the License. You may obtain
+# a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+
+
+"""A server on a host that is down: whether the repair (of the clusters,
+``common.repair``, and of the standalone instances,
+``taskmanager.instance_repair``) brings it back on another host.
+
+Nobody reports on the servers of a host that lost its power: Nova goes on
+showing them ACTIVE, the last it heard. So the host is asked about before
+the status of the server is believed.
+
+Nova's word that a compute service is down is no proof that its host is: one
+that lost its network alone still runs its servers, which still write to
+their volumes, and a second copy of a server on the same volume ruins it.
+The host counts as off only when all of these hold:
+
+* the compute service is down and ``forced_down``: whoever fenced the host
+  (cut its power and made sure) sets it, and nothing else should;
+* the service has not reported for ``repair_evacuate_silence`` seconds: one
+  that still does runs on a host that is not off, whatever the flag says.
+
+A server on such a host is evacuated by Nova, which keeps its id, its
+volumes and its ports, and picks the host by the server's own rules (its
+server group). A server stopped through the API is left as it is. On a host
+that is down and not known to be off the repair waits, and says so.
+
+The evacuations are counted from the server's actions in Nova since the host
+was last heard from, so every task manager counts the same.
+"""
+
+from novaclient import exceptions as nova_exceptions
+from oslo_log import log as logging
+from oslo_utils import timeutils
+
+from trove.common import cfg
+
+LOG = logging.getLogger(__name__)
+CONF = cfg.CONF
+
+# The statuses of a server Nova evacuates: what it last heard of a server
+# that ran (a reboot may have been under way), and one in ERROR (an
+# evacuation that found no host leaves it there).
+RUNNING = ('ACTIVE', 'REBOOT', 'HARD_REBOOT', 'ERROR')
+# Seconds until a server on a host that is down is worth another look.
+LOOK_EVERY = 60
+
+
+def when(value):
+    try:
+        return timeutils.normalize_time(timeutils.parse_isotime(value))
+    except Exception:
+        return None
+
+
+class Host(object):
+    """A compute host as Nova knows it."""
+
+    def __init__(self, name, up, forced_down=False, seen=None):
+        self.name = name
+        self.up = up
+        self.forced_down = forced_down
+        # When its compute service last reported (or its record was last
+        # changed, by the fencing for one): None when Nova does not tell.
+        self.seen = seen
+
+    def silent_for(self, now):
+        if self.seen is None:
+            return None
+        return (now - self.seen).total_seconds()
+
+    def off(self, now):
+        """Whether the host is known to be off."""
+        silent = self.silent_for(now)
+        return (not self.up and self.forced_down and silent is not None and
+                silent >= CONF.repair_evacuate_silence)
+
+
+def look_up(nova, name, hosts):
+    """The host, kept in ``hosts`` for the rest of a look; None when Nova
+    does not tell.
+    """
+    if not name:
+        return None
+    if name not in hosts:
+        try:
+            services = nova.services.list(host=name, binary='nova-compute')
+        except Exception as err:
+            LOG.warning("The compute service of host %s could not be "
+                        "looked up: %s", name, err)
+            services = []
+        if not services:
+            hosts[name] = None
+        elif any(getattr(s, 'state', None) == 'up' for s in services):
+            hosts[name] = Host(name, True)
+        else:
+            # A host has one nova-compute; of more, each must be off.
+            seen = [when(getattr(s, 'updated_at', None)) for s in services]
+            hosts[name] = Host(
+                name, False,
+                all(getattr(s, 'forced_down', None) is True
+                    for s in services),
+                None if None in seen else max(seen))
+    return hosts[name]
+
+
+class Decision(object):
+    """What to do about a server on a host that is down."""
+
+    def __init__(self, reason, evacuate=False, given_up=False,
+                 under_way=False, again_in=LOOK_EVERY):
+        self.reason = reason
+        self.evacuate = evacuate
+        # Evacuated as often as it is tried, and still there.
+        self.given_up = given_up
+        # Nothing to tell: Nova is at it, or it was asked a moment ago.
+        self.under_way = under_way
+        self.again_in = again_in
+
+
+def decide(nova, server, hosts, now, allowed):
+    """What to do about the server of an instance that is quiet, if its
+    host is down: None when it is not (or Nova does not tell), and the
+    server's status is to be believed. ``allowed``: whether the operator
+    and the cluster let it be evacuated.
+    """
+    host = look_up(nova, getattr(server, 'OS-EXT-SRV-ATTR:host', None),
+                   hosts)
+    if host is None or host.up:
+        return None
+    if server.status == 'REBUILD':
+        return Decision('it is being evacuated from host %s' % host.name,
+                        under_way=True)
+    if not host.forced_down:
+        return Decision('the compute service of its host %s is down, but '
+                        'nothing says that the host is off (it is not '
+                        'forced down in Nova): its server may still run' %
+                        host.name)
+    if not host.off(now):
+        silent = host.silent_for(now)
+        if silent is None:
+            return Decision('its host %s is forced down in Nova, which does '
+                            'not tell when it last reported' % host.name)
+        return Decision('its host %s is forced down in Nova, but reported '
+                        'less than %d s ago' %
+                        (host.name, CONF.repair_evacuate_silence),
+                        again_in=min(LOOK_EVERY, max(
+                            1, int(CONF.repair_evacuate_silence - silent) +
+                            1)))
+    if server.status not in RUNNING + ('SHUTOFF',):
+        return Decision('its host %s is off and its server is %s, which '
+                        'Nova does not evacuate' % (host.name, server.status))
+    if not allowed:
+        return Decision('its host %s is off, and the repair is not to '
+                        'evacuate it' % host.name)
+    actions = nova.instance_action.list(server.id)
+    if server.status == 'SHUTOFF' and not _shut_off_by_nova(actions):
+        return Decision('its host %s is off, and its server was stopped '
+                        'before that' % host.name)
+    tries = [a for a in (when(getattr(a, 'start_time', None))
+                         for a in actions if a.action == 'evacuate')
+             if a is not None and a >= host.seen]
+    if tries:
+        waited = (now - max(tries)).total_seconds()
+        left = CONF.repair_evacuate_interval - waited
+        if left > 0:
+            return Decision('it was evacuated from host %s %d s ago' %
+                            (host.name, waited), under_way=True,
+                            again_in=min(LOOK_EVERY, int(left) + 1))
+        if len(tries) >= CONF.repair_evacuate_attempts:
+            return Decision('its host %s is off; given up after %d '
+                            'evacuations' % (host.name, len(tries)),
+                            given_up=True)
+    return Decision('its host %s is off%s' % (
+        host.name, ', evacuation %d' % (len(tries) + 1) if tries else ''),
+        evacuate=True)
+
+
+def _shut_off_by_nova(actions):
+    """Whether the server's latest stop is Nova's own (it has no user)."""
+    stops = [a for a in actions if a.action == 'stop']
+    if not stops:
+        return False
+    latest = max(stops, key=lambda a: str(getattr(a, 'start_time', '')))
+    return not getattr(latest, 'user_id', None)
+
+
+def evacuate(nova, server_id):
+    """Evacuate a server to a host Nova picks. False when it is being
+    evacuated already (another task manager asked a moment before: Nova
+    answers 409).
+    """
+    try:
+        nova.servers.evacuate(server_id)
+    except nova_exceptions.Conflict:
+        return False
+    return True

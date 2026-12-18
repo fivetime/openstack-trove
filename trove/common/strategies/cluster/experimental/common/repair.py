@@ -31,6 +31,11 @@ again after ``cluster_repair_start_interval`` seconds, at most
 counted from the server's actions in Nova, so every task manager counts
 the same and a task manager that starts again forgets nothing.
 
+A member on a host that is down is not judged by its server's status, which
+Nova no longer hears of: it is evacuated once the host is known to be off and
+the operator lets it (``cluster_repair_evacuate``), and waited for, which is
+told, until then: ``common.host_down``.
+
 A member whose guest agent is heard but whose database stays down (its
 status stopped, crashed, failed or unknown) for
 ``cluster_repair_database_down`` seconds while another member is healthy
@@ -62,6 +67,7 @@ from trove.common import cluster_health as ch
 from trove.common import context as trove_context
 from trove.common import notification
 from trove.common.strategies.cluster.experimental.common import health
+from trove.common.strategies.cluster.experimental.common import host_down
 from trove.common.strategies.cluster.experimental.common import replace
 from trove.instance import models as inst_models
 from trove.instance import service_status
@@ -81,6 +87,11 @@ LEVELS = (OFF, START, REPLACE)
 EVENT_START = 'trove.cluster.repair.start'
 EVENT_END = 'trove.cluster.repair.end'
 EVENT_ERROR = 'trove.cluster.repair.error'
+EVENT_WAITING = 'trove.cluster.repair.waiting'
+
+# Seconds an evacuated member has to be heard from before it is told as an
+# error.
+EVACUATED_WITHIN = 1800
 
 
 def _wanted(db_cluster):
@@ -93,6 +104,13 @@ def _wanted(db_cluster):
 def allows_start(db_cluster):
     """Whether the operator and the cluster let a member be started."""
     return bool(CONF.cluster_repair_start) and _wanted(db_cluster) != OFF
+
+
+def allows_evacuate(db_cluster):
+    """Whether the operator and the cluster let a member be evacuated from
+    a host that is off.
+    """
+    return bool(CONF.cluster_repair_evacuate) and _wanted(db_cluster) != OFF
 
 
 def allows_replace(db_cluster):
@@ -122,11 +140,7 @@ def notify(event_type, db_cluster, member, action, reason):
                       db_cluster.id)
 
 
-def _when(value):
-    try:
-        return timeutils.normalize_time(timeutils.parse_isotime(value))
-    except Exception:
-        return None
+_when = host_down.when
 
 
 class StartDecision(object):
@@ -148,6 +162,11 @@ class ClusterRepair(object):
         # The members this task manager started, and when: the end of the
         # repair is told when one is heard from again.
         self.started = {}
+        # The members this task manager had evacuated, and when.
+        self.evacuated = {}
+        # The members on a host that is down that are waited for, and what
+        # for: told once.
+        self.waiting = {}
         # The members whose database this task manager sees down while
         # their agent is heard: since when, and when it restarted it.
         self.database_down = {}
@@ -172,7 +191,9 @@ class ClusterRepair(object):
             # the switches say now.
             return self.replacement.follow(context, db_cluster, manager,
                                            members, state)
-        if not allows_start(db_cluster) and not allows_replace(db_cluster):
+        if not allows_start(db_cluster) and \
+                not allows_replace(db_cluster) and \
+                not allows_evacuate(db_cluster):
             return None
         if db_cluster.task_status != ClusterTasks.NONE:
             return None
@@ -205,24 +226,53 @@ class ClusterRepair(object):
                             down_in, spread_in)
         nova = self.nova_factory(context)
         computes = {}
+        hosts = {}
 
         def compute_up(host):
+            """Whether what Nova says of a server of the host holds: its
+            compute service is up, or the host is off for good.
+            """
             if host not in computes:
                 computes[host] = self._compute_up(nova, host)
-            return computes[host]
+            if computes[host]:
+                return True
+            found = (host_down.look_up(nova, host, hosts)
+                     if allows_evacuate(db_cluster) else None)
+            return found is not None and found.off(self._now())
 
         again = None
         lost = []
         for member in quiet:
             decision = None
             try:
-                decision = self.start_decision(nova, member, computes)
+                server = nova.servers.get(member.compute_instance_id)
+                away = host_down.decide(nova, server, hosts, self._now(),
+                                        allows_evacuate(db_cluster))
+                if away is None:
+                    self.waiting.pop(member.id, None)
+                    decision = self.start_decision(nova, member, computes,
+                                                   server)
             except nova_exceptions.NotFound:
-                pass
+                away = None
             except Exception as err:
                 LOG.warning("Cluster %s: member %s not looked at for a "
                             "start: %s", db_cluster.id, member.id, err)
                 continue
+            if away is not None:
+                again = _soonest(again, away.again_in)
+                if away.evacuate:
+                    self._evacuate(nova, db_cluster, member, away.reason)
+                elif away.given_up and allows_replace(db_cluster):
+                    lost.append((member, away.reason))
+                elif not away.under_way:
+                    self._wait(db_cluster, member, away.reason,
+                               event=(EVENT_ERROR if away.given_up
+                                      else EVENT_WAITING))
+                continue
+            if member.id in self.evacuated:
+                # On its new host, not heard from yet.
+                again = _soonest(again, host_down.LOOK_EVERY)
+                self._evacuated_in_time(db_cluster, member)
             if decision is not None and decision.start and \
                     allows_start(db_cluster):
                 self._start(nova, db_cluster, member, decision.reason)
@@ -500,9 +550,10 @@ class ClusterRepair(object):
             m.id for m in members
             if m.id not in stale and m.compute_instance_id)
 
-    def start_decision(self, nova, member, computes=None):
+    def start_decision(self, nova, member, computes=None, server=None):
         """Whether to start the server of a member that is quiet."""
-        return decide_start(nova, member, computes, now=self._now)
+        return decide_start(nova, member, computes, now=self._now,
+                            server=server)
 
     @staticmethod
     def _compute_up(nova, host):
@@ -528,8 +579,59 @@ class ClusterRepair(object):
         self.started[member.id] = time.monotonic()
         notify(EVENT_START, db_cluster, member, 'start', reason)
 
+    def _evacuate(self, nova, db_cluster, member, reason):
+        LOG.info("Cluster %s: evacuating member %s (%s): %s.",
+                 db_cluster.id, member.name, member.id, reason)
+        try:
+            sent = host_down.evacuate(nova, member.compute_instance_id)
+        except Exception as err:
+            self._wait(db_cluster, member,
+                       '%s; the evacuation failed: %s' % (reason, err),
+                       key=type(err).__name__, event=EVENT_ERROR)
+            return
+        if not sent:
+            # By the other task manager that watches the cluster.
+            LOG.info("Cluster %s: member %s is being evacuated already.",
+                     db_cluster.id, member.id)
+            return
+        self.waiting.pop(member.id, None)
+        self.evacuated[member.id] = time.monotonic()
+        notify(EVENT_START, db_cluster, member, 'evacuate', reason)
+
+    def _evacuated_in_time(self, db_cluster, member):
+        waited = time.monotonic() - self.evacuated[member.id]
+        if waited <= EVACUATED_WITHIN:
+            return
+        del self.evacuated[member.id]
+        LOG.warning("Cluster %s: member %s is still quiet %d s after its "
+                    "evacuation.", db_cluster.id, member.name, waited)
+        notify(EVENT_ERROR, db_cluster, member, 'evacuate',
+               'still quiet %d s after its evacuation' % waited)
+
+    def _wait(self, db_cluster, member, reason, key=None,
+              event=EVENT_WAITING):
+        """A member on a host that is down is not brought back: told once
+        for each reason (``key``, where the reason has a part that
+        changes).
+        """
+        if self.waiting.get(member.id) == (key or reason):
+            return
+        self.waiting[member.id] = key or reason
+        LOG.warning("Cluster %s: member %s (%s) is not evacuated: %s.",
+                    db_cluster.id, member.name, member.id, reason)
+        notify(event, db_cluster, member, 'evacuate', reason)
+
     def _ended(self, db_cluster, heard):
         for member in heard:
+            self.waiting.pop(member.id, None)
+            since = self.evacuated.pop(member.id, None)
+            if since is not None:
+                LOG.info("Cluster %s: member %s is back, %d s after its "
+                         "evacuation.", db_cluster.id, member.name,
+                         time.monotonic() - since)
+                notify(EVENT_END, db_cluster, member, 'evacuate',
+                       'heard from again %d s after its evacuation' %
+                       (time.monotonic() - since))
             since = self.started.pop(member.id, None)
             if since is None:
                 continue
@@ -614,7 +716,7 @@ def _soonest(*seconds):
     return min(given) if given else None
 
 
-def decide_start(nova, member, computes=None, now=None):
+def decide_start(nova, member, computes=None, now=None, server=None):
     """Whether to start the server of an instance that is quiet to the
     control plane (a cluster member or a standalone instance alike):
     only one Nova shut off by itself, on a host whose compute service is
@@ -623,7 +725,8 @@ def decide_start(nova, member, computes=None, now=None):
     """
     computes = {} if computes is None else computes
     now = now or timeutils.utcnow
-    server = nova.servers.get(member.compute_instance_id)
+    if server is None:
+        server = nova.servers.get(member.compute_instance_id)
     if server.status != 'SHUTOFF':
         return StartDecision(False, 'the server is %s' % server.status)
     host = getattr(server, 'OS-EXT-SRV-ATTR:host', None)

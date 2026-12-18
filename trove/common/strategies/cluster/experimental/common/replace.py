@@ -19,7 +19,8 @@ A member is lost when two sides say so, never one alone:
 * Nova: its server is gone, in ERROR, or off and the repair gave up
   starting it, while the compute service of its host is up (Nova's word
   on a host it does not hear from is old: a server deleted there may run
-  on). A host that is down is Masakari's, not the repair's.
+  on), or its host is known to be off. A member on a host that is off is
+  evacuated first, and lost once that is given up (``common.host_down``).
 * Its peers: every other member answers and holds it out of the cluster
   (the datastore's plugin, ``can_replace``). A member only the control
   plane cannot reach, that its peers still see, is not lost.

@@ -1,0 +1,306 @@
+# Licensed under the Apache License, Version 2.0 (the "License"); you may
+# not use this file except in compliance with the License. You may obtain
+# a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+
+
+from unittest import mock
+
+from novaclient import exceptions as nova_exceptions
+from novaclient.v2 import services
+from oslo_utils import timeutils
+
+from trove.common.strategies.cluster.experimental.common import host_down
+from trove.common.strategies.cluster.experimental.common import repair
+from trove.taskmanager import instance_repair
+from trove.tests.unittests.taskmanager import test_health
+from trove.tests.unittests.taskmanager import test_instance_repair
+from trove.tests.unittests.taskmanager import test_repair
+
+SERVER = test_repair.SERVER
+HOST = 'kvm-worker3.cloud.local'
+# The drill of 2026-12-18 on production: the power cut at 08:30:00, the host
+# forced down at 08:34:00. The server was ACTIVE in Nova all along.
+FENCED = '2026-12-18T08:34:00.000000'
+NOW = '2026-12-18T08:37:00'
+
+
+def _compute(state='down', forced_down=True, updated_at=FENCED):
+    return services.Service(mock.Mock(), {
+        'id': 'cd4b7685-f1c4-41e0-8231-ffee3fc86a20',
+        'binary': 'nova-compute', 'host': HOST, 'zone': 'nova',
+        'status': 'disabled', 'state': state, 'forced_down': forced_down,
+        'updated_at': updated_at})
+
+
+def _evacuated(at):
+    return test_repair._action('evacuate', at, test_repair.TROVE_USER,
+                               'req-%s' % at)
+
+
+def _time(value):
+    return timeutils.normalize_time(timeutils.parse_isotime(value))
+
+
+class OffHost(object):
+    """Nova's answers of a host that is off, for the repairs' tests."""
+
+    def host_off(self):
+        self.now = _time(NOW)
+        self.nova.servers.get.return_value = test_repair._server('ACTIVE')
+        self.nova.services.list.return_value = [_compute()]
+        self.nova.instance_action.list.return_value = [test_repair.CREATE]
+
+    def events(self):
+        return [(c.args[1], c.args[2]['action'])
+                for c in self.notifier.info.call_args_list
+                if '.repair.' in c.args[1]]
+
+
+class TestDecide(test_repair.RepairTestBase, OffHost):
+
+    def setUp(self):
+        super(TestDecide, self).setUp()
+        self.host_off()
+
+    def _decide(self, status='ACTIVE', allowed=True):
+        return host_down.decide(self.nova, test_repair._server(status), {},
+                                self.now, allowed)
+
+    def test_a_server_nova_shows_active_is_evacuated(self):
+        for status in ('ACTIVE', 'ERROR', 'HARD_REBOOT'):
+            self.assertTrue(self._decide(status).evacuate, status)
+
+    def test_a_host_that_is_up_is_not_its_matter(self):
+        self.nova.services.list.return_value = [_compute('up', False)]
+        self.assertIsNone(self._decide())
+
+    def test_what_nova_does_not_tell_is_not_judged(self):
+        self.nova.services.list.side_effect = RuntimeError('503')
+        self.assertIsNone(self._decide())
+        self.nova.services.list.side_effect = None
+        self.nova.services.list.return_value = []
+        self.assertIsNone(self._decide())
+
+    def test_a_host_only_down_may_still_run_the_server(self):
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        decision = self._decide()
+        self.assertFalse(decision.evacuate)
+        self.assertFalse(decision.under_way)
+        self.assertIn('may still run', decision.reason)
+
+    def test_forced_down_by_mistake_while_it_still_reports(self):
+        self.nova.services.list.return_value = [
+            _compute(updated_at='2026-12-18T08:36:40.000000')]
+        decision = self._decide()
+        self.assertFalse(decision.evacuate)
+        self.assertIn('reported less than', decision.reason)
+        self.assertEqual(60, decision.again_in)
+        # Nor when Nova does not tell when it reported.
+        self.nova.services.list.return_value = [_compute(updated_at=None)]
+        self.assertFalse(self._decide().evacuate)
+
+    def test_silent_for_long_enough(self):
+        self.now = _time('2026-12-18T08:35:59')
+        decision = self._decide()
+        self.assertFalse(decision.evacuate)
+        self.assertEqual(2, decision.again_in)
+        self.now = _time('2026-12-18T08:36:00')
+        self.assertTrue(self._decide().evacuate)
+
+    def test_not_allowed(self):
+        self.assertFalse(self._decide(allowed=False).evacuate)
+
+    def test_stopped_on_purpose_stays(self):
+        self.nova.instance_action.list.return_value = [
+            test_repair.ADMIN_STOP, test_repair.CREATE]
+        self.assertFalse(self._decide('SHUTOFF').evacuate)
+        # Shut off by Nova before the host went: it is started on its new
+        # host by the start of the repair.
+        self.nova.instance_action.list.return_value = [
+            test_repair.NOVA_STOP, test_repair.CREATE]
+        self.assertTrue(self._decide('SHUTOFF').evacuate)
+
+    def test_other_statuses_are_left(self):
+        for status in ('BUILD', 'PAUSED', 'MIGRATING', 'SHELVED'):
+            self.assertFalse(self._decide(status).evacuate, status)
+        self.assertTrue(self._decide('REBUILD').under_way)
+
+    def test_tried_again_then_given_up(self):
+        first = _evacuated('2026-12-18T08:37:00.000000')
+        self.nova.instance_action.list.return_value = [first]
+        self.now = _time('2026-12-18T08:40:00')
+        decision = self._decide('ERROR')
+        self.assertFalse(decision.evacuate)
+        self.assertTrue(decision.under_way)
+        self.now = _time('2026-12-18T08:48:00')
+        self.assertTrue(self._decide('ERROR').evacuate)
+        self.nova.instance_action.list.return_value = [
+            _evacuated('2026-12-18T08:48:00.000000'), first]
+        self.now = _time('2026-12-18T08:59:00')
+        decision = self._decide('ERROR')
+        self.assertFalse(decision.evacuate)
+        self.assertTrue(decision.given_up)
+
+    def test_an_evacuation_from_another_outage_does_not_count(self):
+        self.nova.instance_action.list.return_value = [
+            _evacuated('2026-11-01T05:40:18.000000'),
+            _evacuated('2026-11-01T06:40:18.000000')]
+        self.assertTrue(self._decide().evacuate)
+
+
+class TestMember(test_repair.ReplaceTestBase, OffHost):
+
+    def setUp(self):
+        super(TestMember, self).setUp()
+        self.nova.servers.get.side_effect = None
+        self.host_off()
+        self.patch_conf_property('cluster_repair_evacuate', True)
+
+    def _look(self, cluster):
+        return self.repair.check_now(mock.Mock(), cluster, manager='valkey')
+
+    def test_evacuated_and_its_end_told(self):
+        cluster, members = self._lost_cluster()
+        self.assertEqual(60, self._look(cluster))
+        self.nova.servers.evacuate.assert_called_once_with(SERVER)
+        self.nova.servers.start.assert_not_called()
+        self.assertIsNone(self._state(cluster))
+        # On its new host, not heard from yet: followed.
+        self.nova.servers.get.return_value = test_repair._server(
+            'ACTIVE', host='kvm-worker5.cloud.local')
+        self.nova.services.list.return_value = [_compute('up', False)]
+        self.assertEqual(60, self._look(cluster))
+        with test_repair.InstanceServiceStatus.query() as query:
+            query.filter_by(instance_id=members[0].id).update(
+                {'updated_at': timeutils.utcnow()})
+        self._look(cluster)
+        self.assertEqual([(repair.EVENT_START, 'evacuate'),
+                          (repair.EVENT_END, 'evacuate')], self.events())
+        self.nova.servers.evacuate.assert_called_once_with(SERVER)
+
+    def test_waited_for_and_told_once(self):
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        cluster, _members = self._lost_cluster()
+        for _look in range(3):
+            self.assertEqual(60, self._look(cluster))
+        self.nova.servers.evacuate.assert_not_called()
+        self.assertEqual([(repair.EVENT_WAITING, 'evacuate')], self.events())
+
+    def test_off_by_default_and_by_the_cluster(self):
+        cluster, _members = self._lost_cluster()
+        self.patch_conf_property('cluster_repair_evacuate', False)
+        self._look(cluster)
+        self.patch_conf_property('cluster_repair_evacuate', True)
+        with mock.patch.object(repair, '_wanted', return_value=repair.OFF):
+            self._look(cluster)
+        self.nova.servers.evacuate.assert_not_called()
+
+    def test_the_other_task_manager_was_first(self):
+        self.nova.servers.evacuate.side_effect = nova_exceptions.Conflict(409)
+        cluster, _members = self._lost_cluster()
+        self._look(cluster)
+        self.assertEqual([], self.events())
+
+    def test_a_refusal_is_told_once(self):
+        self.nova.servers.evacuate.side_effect = [
+            nova_exceptions.BadRequest(400, request_id='req-1'),
+            nova_exceptions.BadRequest(400, request_id='req-2')]
+        cluster, _members = self._lost_cluster()
+        self._look(cluster)
+        self._look(cluster)
+        self.assertEqual([(repair.EVENT_ERROR, 'evacuate')], self.events())
+
+    def test_replaced_once_given_up(self):
+        self.nova.servers.get.side_effect = (
+            lambda server_id: test_repair._peer_server(server_id)
+            if server_id != SERVER else test_repair._server('ERROR'))
+        self.nova.instance_action.list.return_value = [
+            _evacuated('2026-12-18T08:48:00.000000'),
+            _evacuated('2026-12-18T08:37:00.000000')]
+        self.now = _time('2026-12-18T08:59:00')
+        cluster, members = self._lost_cluster()
+        self._look(cluster)
+        self.nova.servers.evacuate.assert_not_called()
+        self.assertEqual(members[0].id, self._state(cluster)['lost'])
+
+    def test_a_server_gone_with_a_host_that_is_off_is_lost(self):
+        self.nova.servers.get.side_effect = (
+            lambda server_id: test_repair._peer_server(server_id)
+            if server_id != SERVER else self._gone())
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        cluster, members = self._lost_cluster()
+        self._look(cluster)
+        self.assertIsNone(self._state(cluster))
+        self.nova.services.list.return_value = [_compute()]
+        self._look(cluster)
+        self.assertEqual(members[0].id, self._state(cluster)['lost'])
+
+
+class TestInstance(test_health.HealthTestBase, OffHost):
+
+    _instance = test_instance_repair.InstanceRepairTest._instance
+
+    def setUp(self):
+        super(TestInstance, self).setUp()
+        test_instance_repair.InstanceRepairTest.prepare(self)
+        self.patch_conf_property('instance_repair_evacuate', True)
+
+    def test_evacuated_and_its_end_told(self):
+        self.host_off()
+        instance = self._instance()
+        self.repair.check_now(mock.Mock())
+        self.nova.servers.evacuate.assert_called_once_with(SERVER)
+        self.nova.servers.start.assert_not_called()
+        self.now = _time('2026-12-18T08:37:30')
+        self.mine.discard(instance.id)
+        with test_instance_repair.InstanceServiceStatus.query() as query:
+            query.filter_by(instance_id=instance.id).update(
+                {'updated_at': self.now})
+        self.repair.check_now(mock.Mock())
+        self.assertEqual([(instance_repair.EVENT_START, 'evacuate'),
+                          (instance_repair.EVENT_END, 'evacuate')],
+                         self.events())
+
+    def test_in_error_on_a_host_that_is_off_is_not_rebuilt_there(self):
+        self.patch_conf_property('instance_repair_rebuild', True)
+        self.host_off()
+        self.nova.servers.get.return_value = test_repair._server('ERROR')
+        self._instance()
+        self.repair.check_now(mock.Mock())
+        self.nova.servers.evacuate.assert_called_once_with(SERVER)
+
+    def test_waited_for_and_told_once(self):
+        self.host_off()
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        self._instance()
+        self.repair.check_now(mock.Mock())
+        self.repair.check_now(mock.Mock())
+        self.nova.servers.evacuate.assert_not_called()
+        self.assertEqual([(instance_repair.EVENT_WAITING, 'evacuate')],
+                         self.events())
+
+    def test_not_evacuated_when_off(self):
+        self.patch_conf_property('instance_repair_evacuate', False)
+        self.host_off()
+        self._instance()
+        self.repair.check_now(mock.Mock())
+        self.nova.servers.evacuate.assert_not_called()
+
+    def test_given_up_is_told_as_an_error(self):
+        self.host_off()
+        self.nova.instance_action.list.return_value = [
+            _evacuated('2026-12-18T08:48:00.000000'),
+            _evacuated('2026-12-18T08:37:00.000000')]
+        self.now = _time('2026-12-18T08:59:00')
+        self._instance()
+        self.repair.check_now(mock.Mock())
+        self.assertEqual([(instance_repair.EVENT_ERROR, 'evacuate')],
+                         self.events())
