@@ -27,7 +27,12 @@ The host counts as off only when all of these hold:
 * the compute service is down and ``forced_down``: whoever fenced the host
   (cut its power and made sure) sets it, and nothing else should;
 * the service has not reported for ``repair_evacuate_silence`` seconds: one
-  that still does runs on a host that is not off, whatever the flag says.
+  that still does runs on a host that is not off, whatever the flag says;
+* the service is not disabled for a reason that is not the outage, where the
+  operator lists the reasons that are (``repair_evacuate_disabled_reasons``).
+  A host that was fenced and is back stays forced down until it is let in
+  for good, and its nova-compute starts the servers left to it before it
+  reports: silent, forced down, and not off.
 
 A server on such a host is evacuated by Nova, which keeps its id, its
 volumes and its ports, and picks the host by the server's own rules (its
@@ -37,6 +42,8 @@ that is down and not known to be off the repair waits, and says so.
 The evacuations are counted from the server's actions in Nova since the host
 was last heard from, so every task manager counts the same.
 """
+
+import re
 
 from novaclient import exceptions as nova_exceptions
 from oslo_log import log as logging
@@ -65,21 +72,37 @@ def when(value):
 class Host(object):
     """A compute host as Nova knows it."""
 
-    def __init__(self, name, up, forced_down=False, seen=None):
+    def __init__(self, name, up, forced_down=False, seen=None,
+                 disabled_for=None):
         self.name = name
         self.up = up
         self.forced_down = forced_down
         # When its compute service last reported (or its record was last
         # changed, by the fencing for one): None when Nova does not tell.
         self.seen = seen
+        # The reasons of its compute services that are disabled.
+        self.disabled_for = disabled_for or []
 
     def silent_for(self, now):
         if self.seen is None:
             return None
         return (now - self.seen).total_seconds()
 
+    def disabled_otherwise(self):
+        """The reason a compute service is disabled for that is not the
+        outage; None when there is none ('' is one that was not given).
+        """
+        outage = CONF.repair_evacuate_disabled_reasons
+        if outage:
+            for reason in self.disabled_for:
+                if not any(re.search(o, reason) for o in outage):
+                    return reason
+        return None
+
     def off(self, now):
         """Whether the host is known to be off."""
+        if self.disabled_otherwise() is not None:
+            return False
         silent = self.silent_for(now)
         return (not self.up and self.forced_down and silent is not None and
                 silent >= CONF.repair_evacuate_silence)
@@ -109,7 +132,9 @@ def look_up(nova, name, hosts):
                 name, False,
                 all(getattr(s, 'forced_down', None) is True
                     for s in services),
-                None if None in seen else max(seen))
+                None if None in seen else max(seen),
+                [getattr(s, 'disabled_reason', None) or '' for s in services
+                 if getattr(s, 'status', None) == 'disabled'])
     return hosts[name]
 
 
@@ -145,6 +170,12 @@ def decide(nova, server, hosts, now, allowed):
                         'nothing says that the host is off (it is not '
                         'forced down in Nova): its server may still run' %
                         host.name)
+    other = host.disabled_otherwise()
+    if other is not None:
+        return Decision('its host %s is forced down in Nova, but disabled for '
+                        'another reason than the outage (%s): it may be back '
+                        'and run the server' %
+                        (host.name, other or 'none given'))
     if not host.off(now):
         silent = host.silent_for(now)
         if silent is None:

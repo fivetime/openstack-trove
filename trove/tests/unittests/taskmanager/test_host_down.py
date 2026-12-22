@@ -32,12 +32,13 @@ FENCED = '2026-12-18T08:34:00.000000'
 NOW = '2026-12-18T08:37:00'
 
 
-def _compute(state='down', forced_down=True, updated_at=FENCED):
+def _compute(state='down', forced_down=True, updated_at=FENCED,
+             status='disabled', disabled_reason=None):
     return services.Service(mock.Mock(), {
         'id': 'cd4b7685-f1c4-41e0-8231-ffee3fc86a20',
         'binary': 'nova-compute', 'host': HOST, 'zone': 'nova',
-        'status': 'disabled', 'state': state, 'forced_down': forced_down,
-        'updated_at': updated_at})
+        'status': status, 'state': state, 'forced_down': forced_down,
+        'updated_at': updated_at, 'disabled_reason': disabled_reason})
 
 
 def _evacuated(at):
@@ -113,6 +114,32 @@ class TestDecide(test_repair.RepairTestBase, OffHost):
         self.assertFalse(decision.evacuate)
         self.assertEqual(2, decision.again_in)
         self.now = _time('2026-12-18T08:36:00')
+        self.assertTrue(self._decide().evacuate)
+
+    def test_disabled_for_another_reason_than_the_outage(self):
+        # A fenced host that is back is still forced down while its
+        # nova-compute starts the servers left to it, before it reports:
+        # the reason its service is disabled for tells.
+        self.patch_conf_property('repair_evacuate_disabled_reasons',
+                                 ['^Masakari detected host failed'])
+        for reason in ('nova-quarantine', 'nova-quarantine after Masakari',
+                       'new disks', '', None):
+            self.nova.services.list.return_value = [
+                _compute(disabled_reason=reason)]
+            decision = self._decide()
+            self.assertFalse(decision.evacuate, reason)
+            self.assertFalse(decision.under_way, reason)
+            self.assertIn('disabled for another reason', decision.reason)
+        self.nova.services.list.return_value = [
+            _compute(disabled_reason='Masakari detected host failed.')]
+        self.assertTrue(self._decide().evacuate)
+        # Fenced, and nobody has disabled it.
+        self.nova.services.list.return_value = [_compute(status='enabled')]
+        self.assertTrue(self._decide().evacuate)
+
+    def test_disabled_for_any_reason_by_default(self):
+        self.nova.services.list.return_value = [
+            _compute(disabled_reason='new disks')]
         self.assertTrue(self._decide().evacuate)
 
     def test_not_allowed(self):

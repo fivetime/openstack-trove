@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    ``repair_evacuate_disabled_reasons`` keeps the repair from evacuating the
+    servers of a host that was fenced and is back: it may be forced down for
+    a while yet, and silent, while its nova-compute starts the servers left
+    to it. List the regular expressions of the reasons the handling of host
+    failures disables a compute service with (Masakari's is ``Masakari
+    detected host failed.``); a host whose service is disabled for another
+    reason is waited for. Empty by default, which takes any reason, as
+    before.

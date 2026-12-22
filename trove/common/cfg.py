@@ -499,6 +499,17 @@ common_opts = [
                     'are evacuated: one that still reports runs on a host '
                     'that is not off. Longer than the report_interval of '
                     'nova-compute.'),
+    cfg.ListOpt('repair_evacuate_disabled_reasons', default=[],
+                help='Regular expressions, one of which the reason a compute '
+                     'service is disabled for must match for its host to '
+                     'count as off; none (the default) takes any reason. '
+                     'A host that was fenced and is back may be forced_down '
+                     'for a while yet, silent, with the servers left to it '
+                     'started again: list the reason the handling of host '
+                     'failures disables with, so that a host disabled by '
+                     'what lets it back in, or by an operator, is waited '
+                     'for. A service that is not disabled is not judged by '
+                     'this.'),
     cfg.IntOpt('repair_evacuate_attempts', default=2, min=1,
                help='Evacuations of a server since its host was last heard '
                     'from after which the repair gives up on it.'),
