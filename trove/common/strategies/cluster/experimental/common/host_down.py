@@ -211,6 +211,11 @@ def decide(nova, server, hosts, now, allowed):
             return Decision('its host %s is off; given up after %d '
                             'evacuations' % (host.name, len(tries)),
                             given_up=True)
+    # The host was read once for all its servers: it may be back since.
+    hosts.pop(host.name)
+    host_now = look_up(nova, host.name, hosts)
+    if host_now is None or not host_now.off(now):
+        return Decision('its host %s is not off any more' % host.name)
     return Decision('its host %s is off%s' % (
         host.name, ', evacuation %d' % (len(tries) + 1) if tries else ''),
         evacuate=True)

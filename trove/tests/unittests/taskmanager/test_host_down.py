@@ -137,6 +137,24 @@ class TestDecide(test_repair.RepairTestBase, OffHost):
         self.nova.services.list.return_value = [_compute(status='enabled')]
         self.assertTrue(self._decide().evacuate)
 
+    def test_the_host_is_read_again_before_the_evacuation(self):
+        # Kept for the rest of a look, and back since it was read.
+        hosts = {}
+        host_down.look_up(self.nova, HOST, hosts)
+        self.assertTrue(hosts[HOST].off(self.now))
+        for back in (_compute(updated_at='2026-12-18T08:36:59.000000'),
+                     _compute('up', False)):
+            self.nova.services.list.return_value = [back]
+            decision = host_down.decide(
+                self.nova, test_repair._server('ACTIVE'), dict(hosts),
+                self.now, True)
+            self.assertFalse(decision.evacuate)
+            self.assertIn('is not off any more', decision.reason)
+        self.nova.services.list.side_effect = RuntimeError('503')
+        self.assertFalse(host_down.decide(
+            self.nova, test_repair._server('ACTIVE'), dict(hosts), self.now,
+            True).evacuate)
+
     def test_disabled_for_any_reason_by_default(self):
         self.nova.services.list.return_value = [
             _compute(disabled_reason='new disks')]
