@@ -165,7 +165,7 @@ class ClusterRepair(object):
         # The members this task manager had evacuated, and when.
         self.evacuated = {}
         # The members on a host that is down that are waited for, and what
-        # for: told once.
+        # for, with when it was last logged.
         self.waiting = {}
         # The members whose database this task manager sees down while
         # their agent is heard: since when, and when it restarted it.
@@ -612,14 +612,15 @@ class ClusterRepair(object):
               event=EVENT_WAITING):
         """A member on a host that is down is not brought back: told once
         for each reason (``key``, where the reason has a part that
-        changes).
+        changes), and logged again while it lasts.
         """
-        if self.waiting.get(member.id) == (key or reason):
+        log, tell = host_down.to_tell(self.waiting, member.id, key or reason)
+        if not log:
             return
-        self.waiting[member.id] = key or reason
         LOG.warning("Cluster %s: member %s (%s) is not evacuated: %s.",
                     db_cluster.id, member.name, member.id, reason)
-        notify(event, db_cluster, member, 'evacuate', reason)
+        if tell:
+            notify(event, db_cluster, member, 'evacuate', reason)
 
     def _ended(self, db_cluster, heard):
         for member in heard:

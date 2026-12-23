@@ -44,6 +44,7 @@ was last heard from, so every task manager counts the same.
 """
 
 import re
+import time
 
 from novaclient import exceptions as nova_exceptions
 from oslo_log import log as logging
@@ -60,6 +61,9 @@ CONF = cfg.CONF
 RUNNING = ('ACTIVE', 'REBOOT', 'HARD_REBOOT', 'ERROR')
 # Seconds until a server on a host that is down is worth another look.
 LOOK_EVERY = 60
+# Seconds after which a server still waited for is logged again: an alert on
+# the log then lasts as long as the wait, and ends with it.
+LOG_AGAIN = 600
 
 
 def when(value):
@@ -67,6 +71,21 @@ def when(value):
         return timeutils.normalize_time(timeutils.parse_isotime(value))
     except Exception:
         return None
+
+
+def to_tell(waiting, server_id, key):
+    """What is due for a server that is waited for because of ``key``:
+    whether to log it (at first, for another reason, and again every
+    LOG_AGAIN seconds) and whether to notify (not again). ``waiting`` keeps
+    what was told.
+    """
+    now = time.monotonic()
+    told, at = waiting.get(server_id, (None, None))
+    new = told != key
+    if not new and now - at < LOG_AGAIN:
+        return False, False
+    waiting[server_id] = (key, now)
+    return True, new
 
 
 class Host(object):

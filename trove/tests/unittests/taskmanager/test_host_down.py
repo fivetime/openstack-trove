@@ -239,6 +239,19 @@ class TestMember(test_repair.ReplaceTestBase, OffHost):
         self.nova.servers.evacuate.assert_not_called()
         self.assertEqual([(repair.EVENT_WAITING, 'evacuate')], self.events())
 
+    def test_waited_for_is_logged_again_while_it_lasts(self):
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        cluster, _members = self._lost_cluster()
+        with mock.patch.object(repair.LOG, 'warning') as warning, \
+                mock.patch.object(host_down, 'time') as clock:
+            for at, logged in ((1000, 1), (1599, 1), (1600, 2), (1660, 2),
+                               (2200, 3)):
+                clock.monotonic.return_value = at
+                self._look(cluster)
+                self.assertEqual(logged, warning.call_count, at)
+        # The notification is sent once all the same.
+        self.assertEqual([(repair.EVENT_WAITING, 'evacuate')], self.events())
+
     def test_off_by_default_and_by_the_cluster(self):
         cluster, _members = self._lost_cluster()
         self.patch_conf_property('cluster_repair_evacuate', False)
@@ -329,6 +342,19 @@ class TestInstance(test_health.HealthTestBase, OffHost):
         self.repair.check_now(mock.Mock())
         self.repair.check_now(mock.Mock())
         self.nova.servers.evacuate.assert_not_called()
+        self.assertEqual([(instance_repair.EVENT_WAITING, 'evacuate')],
+                         self.events())
+
+    def test_waited_for_is_logged_again_while_it_lasts(self):
+        self.host_off()
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        self._instance()
+        with mock.patch.object(instance_repair.LOG, 'warning') as warning, \
+                mock.patch.object(host_down, 'time') as clock:
+            for at, logged in ((1000, 1), (1300, 1), (1600, 2), (1900, 2)):
+                clock.monotonic.return_value = at
+                self.repair.check_now(mock.Mock())
+                self.assertEqual(logged, warning.call_count, at)
         self.assertEqual([(instance_repair.EVENT_WAITING, 'evacuate')],
                          self.events())
 

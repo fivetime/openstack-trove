@@ -1,0 +1,9 @@
+---
+other:
+  - |
+    While the repair waits for a database server on a compute host that is
+    down (nothing says that the host is off, for one), the task manager logs
+    the warning ``... is not evacuated: ...`` again every ten minutes, so
+    that an alert on the log lasts as long as the wait. The notification
+    ``trove.cluster.repair.waiting`` or ``trove.instance.repair.waiting`` is
+    sent once, as before.

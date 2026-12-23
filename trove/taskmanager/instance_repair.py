@@ -172,7 +172,7 @@ class InstanceRepair(object):
         # The instances this task manager had evacuated, and when.
         self.evacuated = {}
         # The instances on a host that is down that are waited for, and
-        # what for: told once.
+        # what for, with when it was last logged.
         self.waiting = {}
 
     @staticmethod
@@ -426,14 +426,16 @@ class InstanceRepair(object):
     def _wait(self, instance, reason, key=None, event=EVENT_WAITING):
         """An instance on a host that is down is not brought back: told
         once for each reason (``key``, where the reason has a part that
-        changes).
+        changes), and logged again while it lasts.
         """
-        if self.waiting.get(instance.id) == (key or reason):
+        log, tell = host_down.to_tell(self.waiting, instance.id,
+                                      key or reason)
+        if not log:
             return
-        self.waiting[instance.id] = key or reason
         LOG.warning("Instance %s (%s) is not evacuated: %s.", instance.name,
                     instance.id, reason)
-        notify(event, instance, 'evacuate', reason)
+        if tell:
+            notify(event, instance, 'evacuate', reason)
 
     def _ended(self, suspects):
         """The instances started, evacuated or rebuilt here that are no
