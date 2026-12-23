@@ -165,8 +165,8 @@ class ClusterRepair(object):
         # The members this task manager had evacuated, and when.
         self.evacuated = {}
         # The members on a host that is down that are waited for, and what
-        # for, with when it was last logged.
-        self.waiting = {}
+        # for.
+        self.waiting = host_down.Waits()
         # The members whose database this task manager sees down while
         # their agent is heard: since when, and when it restarted it.
         self.database_down = {}
@@ -249,7 +249,8 @@ class ClusterRepair(object):
                 away = host_down.decide(nova, server, hosts, self._now(),
                                         allows_evacuate(db_cluster))
                 if away is None:
-                    self.waiting.pop(member.id, None)
+                    if host_down.is_up(server, hosts):
+                        self.waiting.ended(member.id)
                     decision = self.start_decision(nova, member, computes,
                                                    server)
             except nova_exceptions.NotFound:
@@ -261,11 +262,13 @@ class ClusterRepair(object):
             if away is not None:
                 again = _soonest(again, away.again_in)
                 if away.evacuate:
-                    self._evacuate(nova, db_cluster, member, away.reason)
+                    self._evacuate(nova, db_cluster, member, away)
                 elif away.given_up and allows_replace(db_cluster):
                     lost.append((member, away.reason))
-                elif not away.under_way:
-                    self._wait(db_cluster, member, away.reason,
+                elif away.under_way:
+                    self.waiting.ended(member.id)
+                else:
+                    self._wait(db_cluster, member, away,
                                event=(EVENT_ERROR if away.given_up
                                       else EVENT_WAITING))
                 continue
@@ -579,22 +582,24 @@ class ClusterRepair(object):
         self.started[member.id] = time.monotonic()
         notify(EVENT_START, db_cluster, member, 'start', reason)
 
-    def _evacuate(self, nova, db_cluster, member, reason):
+    def _evacuate(self, nova, db_cluster, member, away):
+        reason = away.reason
         LOG.info("Cluster %s: evacuating member %s (%s): %s.",
                  db_cluster.id, member.name, member.id, reason)
         try:
             sent = host_down.evacuate(nova, member.compute_instance_id)
         except Exception as err:
-            self._wait(db_cluster, member,
-                       '%s; the evacuation failed: %s' % (reason, err),
-                       key=type(err).__name__, event=EVENT_ERROR)
+            self._wait(db_cluster, member, host_down.Decision(
+                away.host, host_down.EVACUATION_FAILED,
+                '%s; the evacuation failed: %s' % (reason, err)),
+                key=type(err).__name__, event=EVENT_ERROR)
             return
+        self.waiting.ended(member.id)
         if not sent:
             # By the other task manager that watches the cluster.
             LOG.info("Cluster %s: member %s is being evacuated already.",
                      db_cluster.id, member.id)
             return
-        self.waiting.pop(member.id, None)
         self.evacuated[member.id] = time.monotonic()
         notify(EVENT_START, db_cluster, member, 'evacuate', reason)
 
@@ -608,23 +613,16 @@ class ClusterRepair(object):
         notify(EVENT_ERROR, db_cluster, member, 'evacuate',
                'still quiet %d s after its evacuation' % waited)
 
-    def _wait(self, db_cluster, member, reason, key=None,
+    def _wait(self, db_cluster, member, away, key=None,
               event=EVENT_WAITING):
-        """A member on a host that is down is not brought back: told once
-        for each reason (``key``, where the reason has a part that
-        changes), and logged again while it lasts.
-        """
-        log, tell = host_down.to_tell(self.waiting, member.id, key or reason)
-        if not log:
-            return
-        LOG.warning("Cluster %s: member %s (%s) is not evacuated: %s.",
-                    db_cluster.id, member.name, member.id, reason)
-        if tell:
-            notify(event, db_cluster, member, 'evacuate', reason)
+        """A member on a host that is down is not brought back."""
+        if self.waiting.told(member, db_cluster.id, away.code, away.host,
+                             away.reason, key=key):
+            notify(event, db_cluster, member, 'evacuate', away.reason)
 
     def _ended(self, db_cluster, heard):
         for member in heard:
-            self.waiting.pop(member.id, None)
+            self.waiting.ended(member.id)
             since = self.evacuated.pop(member.id, None)
             if since is not None:
                 LOG.info("Cluster %s: member %s is back, %d s after its "

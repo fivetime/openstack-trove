@@ -3,7 +3,11 @@ other:
   - |
     While the repair waits for a database server on a compute host that is
     down (nothing says that the host is off, for one), the task manager logs
-    the warning ``... is not evacuated: ...`` again every ten minutes, so
-    that an alert on the log lasts as long as the wait. The notification
-    ``trove.cluster.repair.waiting`` or ``trove.instance.repair.waiting`` is
-    sent once, as before.
+    a line ``Not evacuated: code=... host=... server=... cluster=... : ...``,
+    again every ten minutes and with ``code=no_longer_waiting`` at the end,
+    so that an alert on the log lasts as long as the wait. The codes that
+    need somebody to look are ``host_not_proven_off``,
+    ``disabled_otherwise``, ``last_report_unknown``,
+    ``server_not_evacuable``, ``evacuation_failed`` and ``given_up``. The
+    notification ``trove.cluster.repair.waiting`` or
+    ``trove.instance.repair.waiting`` is sent once, as before.

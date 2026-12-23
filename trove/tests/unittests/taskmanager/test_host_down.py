@@ -10,7 +10,7 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-
+import contextlib
 from unittest import mock
 
 from novaclient import exceptions as nova_exceptions
@@ -64,6 +64,19 @@ class OffHost(object):
                 for c in self.notifier.info.call_args_list
                 if '.repair.' in c.args[1]]
 
+    @contextlib.contextmanager
+    def waits(self):
+        """The lines an alert reads, as they are logged."""
+        lines = []
+
+        def line(message, *args):
+            if message.startswith('Not evacuated: '):
+                lines.append(message % args[0])
+        with mock.patch.object(host_down, 'LOG') as log:
+            log.warning.side_effect = line
+            log.info.side_effect = line
+            yield lines
+
 
 class TestDecide(test_repair.RepairTestBase, OffHost):
 
@@ -96,6 +109,8 @@ class TestDecide(test_repair.RepairTestBase, OffHost):
         self.assertFalse(decision.evacuate)
         self.assertFalse(decision.under_way)
         self.assertIn('may still run', decision.reason)
+        self.assertEqual(('host_not_proven_off', HOST),
+                         (decision.code, decision.host))
 
     def test_forced_down_by_mistake_while_it_still_reports(self):
         self.nova.services.list.return_value = [
@@ -242,15 +257,34 @@ class TestMember(test_repair.ReplaceTestBase, OffHost):
     def test_waited_for_is_logged_again_while_it_lasts(self):
         self.nova.services.list.return_value = [_compute(forced_down=False)]
         cluster, _members = self._lost_cluster()
-        with mock.patch.object(repair.LOG, 'warning') as warning, \
+        with self.waits() as lines, \
                 mock.patch.object(host_down, 'time') as clock:
             for at, logged in ((1000, 1), (1599, 1), (1600, 2), (1660, 2),
                                (2200, 3)):
                 clock.monotonic.return_value = at
                 self._look(cluster)
-                self.assertEqual(logged, warning.call_count, at)
+                self.assertEqual(logged, len(lines), at)
+        member = _members[0]
+        self.assertEqual(
+            'Not evacuated: code=host_not_proven_off host=%s server=%s '
+            'cluster=%s : Instance %r: ' % (
+                HOST, member.id, cluster.id, member.name),
+            lines[0][:lines[0].index('the compute')])
         # The notification is sent once all the same.
         self.assertEqual([(repair.EVENT_WAITING, 'evacuate')], self.events())
+
+    def test_the_end_of_the_wait_is_logged(self):
+        self.nova.services.list.return_value = [_compute(forced_down=False)]
+        cluster, _members = self._lost_cluster()
+        self._look(cluster)
+        self.host_off()
+        with self.waits() as lines:
+            self._look(cluster)
+            self._look(cluster)
+        self.nova.servers.evacuate.assert_called_with(SERVER)
+        self.assertEqual(1, len(lines), lines)
+        self.assertIn('code=no_longer_waiting host=%s server=%s cluster=%s '
+                      % (HOST, _members[0].id, cluster.id), lines[0])
 
     def test_off_by_default_and_by_the_cluster(self):
         cluster, _members = self._lost_cluster()
@@ -349,13 +383,47 @@ class TestInstance(test_health.HealthTestBase, OffHost):
         self.host_off()
         self.nova.services.list.return_value = [_compute(forced_down=False)]
         self._instance()
-        with mock.patch.object(instance_repair.LOG, 'warning') as warning, \
+        with self.waits() as lines, \
                 mock.patch.object(host_down, 'time') as clock:
             for at, logged in ((1000, 1), (1300, 1), (1600, 2), (1900, 2)):
                 clock.monotonic.return_value = at
                 self.repair.check_now(mock.Mock())
-                self.assertEqual(logged, warning.call_count, at)
+                self.assertEqual(logged, len(lines), at)
+        self.assertIn(' cluster=- : Instance ', lines[0])
         self.assertEqual([(instance_repair.EVENT_WAITING, 'evacuate')],
+                         self.events())
+
+    def test_nova_not_answering_does_not_end_the_wait(self):
+        self.host_off()
+        down = [_compute(forced_down=False)]
+        self.nova.services.list.return_value = down
+        self._instance()
+        with self.waits() as lines:
+            self.repair.check_now(mock.Mock())
+            self.nova.services.list.side_effect = RuntimeError('503')
+            self.repair.check_now(mock.Mock())
+            self.nova.services.list.side_effect = None
+            self.repair.check_now(mock.Mock())
+            self.assertEqual(1, len(lines), lines)
+            # Its host is up again.
+            self.nova.services.list.return_value = [_compute('up', False)]
+            self.repair.check_now(mock.Mock())
+        self.assertEqual(2, len(lines), lines)
+        self.assertIn('code=no_longer_waiting ', lines[1])
+        self.assertEqual([(instance_repair.EVENT_WAITING, 'evacuate')],
+                         self.events())
+
+    def test_an_evacuation_nova_refuses_has_its_code(self):
+        self.host_off()
+        self.nova.servers.evacuate.side_effect = RuntimeError('no\nhost')
+        self._instance()
+        with self.waits() as lines:
+            self.repair.check_now(mock.Mock())
+        self.assertEqual(1, len(lines), lines)
+        self.assertIn('code=evacuation_failed host=%s ' % HOST,
+                      lines[0])
+        self.assertNotIn('\n', lines[0])
+        self.assertEqual([(instance_repair.EVENT_ERROR, 'evacuate')],
                          self.events())
 
     def test_not_evacuated_when_off(self):

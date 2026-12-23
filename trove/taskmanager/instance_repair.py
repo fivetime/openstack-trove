@@ -172,8 +172,8 @@ class InstanceRepair(object):
         # The instances this task manager had evacuated, and when.
         self.evacuated = {}
         # The instances on a host that is down that are waited for, and
-        # what for, with when it was last logged.
-        self.waiting = {}
+        # what for.
+        self.waiting = host_down.Waits()
 
     @staticmethod
     def _covered_by_hub(context, ids):
@@ -222,13 +222,16 @@ class InstanceRepair(object):
                 continue
             if away is not None:
                 if away.evacuate:
-                    self._evacuate(nova, instance, away.reason)
-                elif not away.under_way:
-                    self._wait(instance, away.reason,
+                    self._evacuate(nova, instance, away)
+                elif away.under_way:
+                    self.waiting.ended(instance_id)
+                else:
+                    self._wait(instance, away,
                                event=(EVENT_ERROR if away.given_up
                                       else EVENT_WAITING))
                 continue
-            self.waiting.pop(instance_id, None)
+            if host_down.is_up(server, hosts):
+                self.waiting.ended(instance_id)
             if server.status == 'ERROR':
                 self._rebuild(context, nova, instance, computes, server)
                 continue
@@ -406,45 +409,39 @@ class InstanceRepair(object):
         self.started[instance.id] = (instance, time.monotonic())
         notify(EVENT_START, instance, 'start', reason)
 
-    def _evacuate(self, nova, instance, reason):
+    def _evacuate(self, nova, instance, away):
+        reason = away.reason
         LOG.info("Evacuating instance %s (%s): %s.", instance.name,
                  instance.id, reason)
         try:
             sent = host_down.evacuate(nova, instance.compute_instance_id)
         except Exception as err:
-            self._wait(instance, '%s; the evacuation failed: %s' %
-                       (reason, err), key=type(err).__name__,
-                       event=EVENT_ERROR)
+            self._wait(instance, host_down.Decision(
+                away.host, host_down.EVACUATION_FAILED,
+                '%s; the evacuation failed: %s' % (reason, err)),
+                key=type(err).__name__, event=EVENT_ERROR)
             return
+        self.waiting.ended(instance.id)
         if not sent:
             LOG.info("Instance %s is being evacuated already.", instance.id)
             return
-        self.waiting.pop(instance.id, None)
         self.evacuated[instance.id] = (instance, time.monotonic())
         notify(EVENT_START, instance, 'evacuate', reason)
 
-    def _wait(self, instance, reason, key=None, event=EVENT_WAITING):
-        """An instance on a host that is down is not brought back: told
-        once for each reason (``key``, where the reason has a part that
-        changes), and logged again while it lasts.
-        """
-        log, tell = host_down.to_tell(self.waiting, instance.id,
-                                      key or reason)
-        if not log:
-            return
-        LOG.warning("Instance %s (%s) is not evacuated: %s.", instance.name,
-                    instance.id, reason)
-        if tell:
-            notify(event, instance, 'evacuate', reason)
+    def _wait(self, instance, away, key=None, event=EVENT_WAITING):
+        """An instance on a host that is down is not brought back."""
+        if self.waiting.told(instance, None, away.code, away.host,
+                             away.reason, key=key):
+            notify(event, instance, 'evacuate', away.reason)
 
     def _ended(self, suspects):
         """The instances started, evacuated or rebuilt here that are no
         longer quiet.
         """
         self._rebuilt(suspects)
-        for instance_id in list(self.waiting):
+        for instance_id in self.waiting:
             if instance_id not in suspects:
-                del self.waiting[instance_id]
+                self.waiting.ended(instance_id)
         for instance_id in list(self.evacuated):
             instance, since = self.evacuated[instance_id]
             waited = time.monotonic() - since

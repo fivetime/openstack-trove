@@ -65,6 +65,21 @@ LOOK_EVERY = 60
 # the log then lasts as long as the wait, and ends with it.
 LOG_AGAIN = 600
 
+# Why a server on a host that is down is not evacuated (see Waits).
+# Somebody has to look:
+HOST_NOT_PROVEN_OFF = 'host_not_proven_off'
+DISABLED_OTHERWISE = 'disabled_otherwise'
+LAST_REPORT_UNKNOWN = 'last_report_unknown'
+SERVER_NOT_EVACUABLE = 'server_not_evacuable'
+EVACUATION_FAILED = 'evacuation_failed'
+GIVEN_UP = 'given_up'
+# As it should be:
+REPORTED_RECENTLY = 'reported_recently'
+NOT_ALLOWED = 'not_allowed'
+STOPPED_BEFORE = 'stopped_before'
+HOST_NOT_OFF_ANY_MORE = 'host_not_off_any_more'
+NO_LONGER_WAITING = 'no_longer_waiting'
+
 
 def when(value):
     try:
@@ -73,19 +88,48 @@ def when(value):
         return None
 
 
-def to_tell(waiting, server_id, key):
-    """What is due for a server that is waited for because of ``key``:
-    whether to log it (at first, for another reason, and again every
-    LOG_AGAIN seconds) and whether to notify (not again). ``waiting`` keeps
-    what was told.
+class Waits(object):
+    """The servers on a host that is down that a repair waits for, and what
+    for. Each is logged at first, for another reason, every LOG_AGAIN
+    seconds while it lasts, and at its end.
+
+    Alerts read these lines: their format and the codes are an interface.
+    The name, which a user gives, comes after what they read, escaped.
     """
-    now = time.monotonic()
-    told, at = waiting.get(server_id, (None, None))
-    new = told != key
-    if not new and now - at < LOG_AGAIN:
-        return False, False
-    waiting[server_id] = (key, now)
-    return True, new
+
+    LINE = ('Not evacuated: code=%(code)s host=%(host)s server=%(server)s '
+            'cluster=%(cluster)s : Instance %(name)r: %(reason)s.')
+
+    def __init__(self):
+        self._told = {}
+
+    def __iter__(self):
+        return iter(list(self._told))
+
+    def told(self, instance, cluster_id, code, host, reason, key=None):
+        """The server is waited for. Returns whether that is to be notified
+        too: once for each reason (``key``, where the reason has a part
+        that changes).
+        """
+        key = (code, key or reason)
+        now = time.monotonic()
+        entry = self._told.get(instance.id)
+        new = entry is None or entry['key'] != key
+        if not new and now - entry['at'] < LOG_AGAIN:
+            return False
+        line = {'server': instance.id, 'cluster': cluster_id or '-',
+                'name': instance.name, 'host': host}
+        self._told[instance.id] = {'key': key, 'at': now, 'line': line}
+        # On one line, whatever Nova said.
+        LOG.warning(self.LINE, dict(line, code=code,
+                                    reason=' '.join(reason.split())))
+        return new
+
+    def ended(self, instance_id):
+        entry = self._told.pop(instance_id, None)
+        if entry is not None:
+            LOG.info(self.LINE, dict(entry['line'], code=NO_LONGER_WAITING,
+                                     reason='it is not waited for any more'))
 
 
 class Host(object):
@@ -160,8 +204,11 @@ def look_up(nova, name, hosts):
 class Decision(object):
     """What to do about a server on a host that is down."""
 
-    def __init__(self, reason, evacuate=False, given_up=False,
+    def __init__(self, host, code, reason, evacuate=False, given_up=False,
                  under_way=False, again_in=LOOK_EVERY):
+        self.host = host
+        # Why it is not evacuated, if it is not and that is to be told.
+        self.code = code
         self.reason = reason
         self.evacuate = evacuate
         # Evacuated as often as it is tried, and still there.
@@ -182,39 +229,47 @@ def decide(nova, server, hosts, now, allowed):
     if host is None or host.up:
         return None
     if server.status == 'REBUILD':
-        return Decision('it is being evacuated from host %s' % host.name,
+        return Decision(host.name, None,
+                        'it is being evacuated from host %s' % host.name,
                         under_way=True)
     if not host.forced_down:
-        return Decision('the compute service of its host %s is down, but '
+        return Decision(host.name, HOST_NOT_PROVEN_OFF,
+                        'the compute service of its host %s is down, but '
                         'nothing says that the host is off (it is not '
                         'forced down in Nova): its server may still run' %
                         host.name)
     other = host.disabled_otherwise()
     if other is not None:
-        return Decision('its host %s is forced down in Nova, but disabled for '
+        return Decision(host.name, DISABLED_OTHERWISE,
+                        'its host %s is forced down in Nova, but disabled for '
                         'another reason than the outage (%s): it may be back '
                         'and run the server' %
                         (host.name, other or 'none given'))
     if not host.off(now):
         silent = host.silent_for(now)
         if silent is None:
-            return Decision('its host %s is forced down in Nova, which does '
+            return Decision(host.name, LAST_REPORT_UNKNOWN,
+                            'its host %s is forced down in Nova, which does '
                             'not tell when it last reported' % host.name)
-        return Decision('its host %s is forced down in Nova, but reported '
+        return Decision(host.name, REPORTED_RECENTLY,
+                        'its host %s is forced down in Nova, but reported '
                         'less than %d s ago' %
                         (host.name, CONF.repair_evacuate_silence),
                         again_in=min(LOOK_EVERY, max(
                             1, int(CONF.repair_evacuate_silence - silent) +
                             1)))
     if server.status not in RUNNING + ('SHUTOFF',):
-        return Decision('its host %s is off and its server is %s, which '
+        return Decision(host.name, SERVER_NOT_EVACUABLE,
+                        'its host %s is off and its server is %s, which '
                         'Nova does not evacuate' % (host.name, server.status))
     if not allowed:
-        return Decision('its host %s is off, and the repair is not to '
+        return Decision(host.name, NOT_ALLOWED,
+                        'its host %s is off, and the repair is not to '
                         'evacuate it' % host.name)
     actions = nova.instance_action.list(server.id)
     if server.status == 'SHUTOFF' and not _shut_off_by_nova(actions):
-        return Decision('its host %s is off, and its server was stopped '
+        return Decision(host.name, STOPPED_BEFORE,
+                        'its host %s is off, and its server was stopped '
                         'before that' % host.name)
     tries = [a for a in (when(getattr(a, 'start_time', None))
                          for a in actions if a.action == 'evacuate')
@@ -223,21 +278,32 @@ def decide(nova, server, hosts, now, allowed):
         waited = (now - max(tries)).total_seconds()
         left = CONF.repair_evacuate_interval - waited
         if left > 0:
-            return Decision('it was evacuated from host %s %d s ago' %
+            return Decision(host.name, None,
+                            'it was evacuated from host %s %d s ago' %
                             (host.name, waited), under_way=True,
                             again_in=min(LOOK_EVERY, int(left) + 1))
         if len(tries) >= CONF.repair_evacuate_attempts:
-            return Decision('its host %s is off; given up after %d '
+            return Decision(host.name, GIVEN_UP,
+                            'its host %s is off; given up after %d '
                             'evacuations' % (host.name, len(tries)),
                             given_up=True)
     # The host was read once for all its servers: it may be back since.
     hosts.pop(host.name)
     host_now = look_up(nova, host.name, hosts)
     if host_now is None or not host_now.off(now):
-        return Decision('its host %s is not off any more' % host.name)
-    return Decision('its host %s is off%s' % (
+        return Decision(host.name, HOST_NOT_OFF_ANY_MORE,
+                        'its host %s is not off any more' % host.name)
+    return Decision(host.name, None, 'its host %s is off%s' % (
         host.name, ', evacuation %d' % (len(tries) + 1) if tries else ''),
         evacuate=True)
+
+
+def is_up(server, hosts):
+    """Whether Nova told, in this look, that the server's host is up (not
+    only that nothing is known of it).
+    """
+    host = hosts.get(getattr(server, 'OS-EXT-SRV-ATTR:host', None))
+    return host is not None and host.up
 
 
 def _shut_off_by_nova(actions):
