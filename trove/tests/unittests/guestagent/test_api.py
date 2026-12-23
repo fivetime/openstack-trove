@@ -14,6 +14,7 @@
 
 from unittest import mock
 
+from trove.common import exception
 from trove.guestagent import api
 from trove.tests.unittests import trove_testtools
 
@@ -94,6 +95,23 @@ class GuestAPIPrepareTest(trove_testtools.TestCase):
         for none in (None, {}):
             guest.rebuild('25.4', properties=none)
             self.assertNotIn('properties', cast.call_args.kwargs)
+
+
+class GuestAPITimeoutTest(trove_testtools.TestCase):
+    @mock.patch.object(api.API, 'get_client')
+    def test_a_guest_that_does_not_answer_is_one_line(self, get_client):
+        guest = api.API(mock.Mock(), 'instance-id')
+        guest.client.prepare.return_value.call.side_effect = (
+            api.messaging.MessagingTimeout())
+        with mock.patch.object(api, 'LOG') as log:
+            self.assertRaises(exception.GuestTimeout,
+                              guest._call, 'get_volume_info', 5, '1.0')
+        # No traceback: it is the same every time, and says less.
+        log.exception.assert_not_called()
+        log.error.assert_called_once()
+        line = log.error.call_args.args[0] % log.error.call_args.args[1]
+        for part in ('get_volume_info', 'instance-id', '5 s'):
+            self.assertIn(part, line)
 
 
 class GuestAPIUpgradeTest(trove_testtools.TestCase):

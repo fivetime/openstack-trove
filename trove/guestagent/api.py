@@ -131,7 +131,10 @@ class API(object):
             LOG.exception("Error calling %s", method_name)
             raise exception.GuestError(original_message=r.value)
         except messaging.MessagingTimeout:
-            LOG.exception("Timeout calling %s", method_name)
+            LOG.error("Timeout calling %(name)s: the guest agent of instance "
+                      "%(id)s did not answer within %(timeout)s s.",
+                      {'name': method_name, 'id': self.id,
+                       'timeout': timeout_sec})
             raise exception.GuestTimeout()
         except Exception as e:
             LOG.exception("Error calling %s", method_name)
