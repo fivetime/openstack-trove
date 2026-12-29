@@ -42,6 +42,7 @@ from concurrent import futures
 import json
 import os
 import re
+import threading
 import time
 
 from oslo_log import log as logging
@@ -993,39 +994,47 @@ class PostgresqlClusterAppMixin(object):
         closed; the task manager has it rejoin again. A rejoin under way
         is not started twice.
         """
-        if self.rebuilding:
-            LOG.info("Already rejoining; not again.")
-            return
+        # Looked at and marked in one step: both task managers may tell it
+        # in the same second.
+        with self._rejoining:
+            if self.rebuilding:
+                LOG.info("Already rejoining; not again.")
+                return
+            self.rebuilding = True
+        try:
+            self._rejoin(primary)
+        finally:
+            self.rebuilding = False
+        self._detached_since = None
+        LOG.info("The member streams from %s.", primary['host'])
+
+    _rejoining = threading.Lock()
+
+    def _rejoin(self, primary):
         LOG.info("Rejoining the cluster as a standby of %s (%s).",
                  primary['id'], primary['host'])
         cluster = self._read_cluster()
         replication_user = cluster['replication_user']
         self.fenced = False
-        self.rebuilding = True
         # A copy taken anew serves nothing of before.
         self._readable_at = None
+        self._update_cluster(primary_id=primary['id'])
+        self.configuration_manager.remove_system_override(CNF_SYNC)
+        self._sync_names = None
+        self.stop_db()
+        self._wait_reachable(primary['host'], replication_user)
         try:
-            self._update_cluster(primary_id=primary['id'])
-            self.configuration_manager.remove_system_override(CNF_SYNC)
-            self._sync_names = None
-            self.stop_db()
-            self._wait_reachable(primary['host'], replication_user)
-            try:
-                self._rewind(primary, replication_user)
-                LOG.info("pg_rewind done.")
-            except Exception as err:
-                LOG.warning("pg_rewind failed (%s); taking a base backup "
-                            "instead.", err)
-                self._base_backup(primary, replication_user)
-            self._write_replication(primary['host'], replication_user)
-            self._write_standby_signal()
-            self.start_db(ds_version=CONF.datastore_version,
-                          command=self._server_command())
-            self._wait_streaming()
-        finally:
-            self.rebuilding = False
-        self._detached_since = None
-        LOG.info("The member streams from %s.", primary['host'])
+            self._rewind(primary, replication_user)
+            LOG.info("pg_rewind done.")
+        except Exception as err:
+            LOG.warning("pg_rewind failed (%s); taking a base backup "
+                        "instead.", err)
+            self._base_backup(primary, replication_user)
+        self._write_replication(primary['host'], replication_user)
+        self._write_standby_signal()
+        self.start_db(ds_version=CONF.datastore_version,
+                      command=self._server_command())
+        self._wait_streaming()
 
     def leave_group(self):
         """The member is being removed: its ports are closed by the

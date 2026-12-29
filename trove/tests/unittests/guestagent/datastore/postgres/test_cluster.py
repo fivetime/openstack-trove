@@ -921,6 +921,32 @@ class FailoverTest(ClusterAppTestBase):
 
     @mock.patch.object(cluster.docker_util, 'start_container')
     @mock.patch.object(cluster.docker_util, 'remove_container')
+    def test_two_rejoins_told_at_once_are_one(self, remove, start):
+        # Both task managers find the member down in the same second: the
+        # second call comes while the first still reads the cluster file.
+        container = self.app.docker_client.containers.get.return_value
+        container.exec_run.return_value = (0, b'Done!')
+        self.app.adm.query.return_value = [('streaming',)]
+        primary = {'id': 'i3', 'host': '10.0.0.3'}
+        read, second = self.app._read_cluster, []
+
+        def read_cluster():
+            if not second:
+                second.append(True)
+                self.app.rejoin_cluster(primary)
+                second.append(self.app.rebuilding)
+            return read()
+
+        with mock.patch.object(self.app, '_read_cluster', read_cluster):
+            self.app.rejoin_cluster(primary)
+        self.assertEqual(['stop_db', 'start_db'],
+                         [c[0] for c in self.app.calls])
+        # Turned away, it leaves the first one's mark alone.
+        self.assertEqual([True, True], second)
+        self.assertFalse(self.app.rebuilding)
+
+    @mock.patch.object(cluster.docker_util, 'start_container')
+    @mock.patch.object(cluster.docker_util, 'remove_container')
     def test_rejoin_by_a_base_backup_when_the_rewind_fails(self, remove,
                                                            start):
         container = self.app.docker_client.containers.get.return_value
