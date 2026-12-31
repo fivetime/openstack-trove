@@ -834,7 +834,7 @@ class BaseInstance(SimpleInstance):
         the message queues of the guest agent, in words; the instance is
         only deleted once that is nothing. Every step can be done again:
         without ``wait`` this is one more look at a delete that was begun
-        before, which neither stops the database nor waits for anything.
+        before, which neither stops the database nor waits for the server.
 
         A failure to delete anything else does not keep the instance. Cloud
         operator should consider the way to clean up such orphan resources
@@ -997,13 +997,18 @@ class BaseInstance(SimpleInstance):
         return [vol for vol in vols if vol.name == name]
 
     def _delete_volumes(self, wait):
-        """Returns the volumes that are not gone yet, in words."""
+        """Returns the volumes that are not gone yet, in words. Without
+        ``wait`` only those Cinder agreed to delete are waited for, for a
+        moment: most are gone in a few seconds.
+        """
+        going = False
         try:
             vols = self._volumes()
             if not vols:
                 return []
             for vol in vols:
                 if vol.status == 'deleting':
+                    going = True
                     continue
                 LOG.info("Deleting volume %s for instance %s", vol.id,
                          self.id)
@@ -1014,15 +1019,17 @@ class BaseInstance(SimpleInstance):
                     if wait:
                         self._wait_volume_detached(vol)
                     vol.delete()
+                    going = True
                 except Exception as e:
                     LOG.warning("Failed to delete volume %s(%s) for instance "
                                 "%s, error: %s", vol.id, vol.status, self.id,
                                 str(e))
-            if wait:
+            if wait or going:
                 try:
                     utils.poll_until(lambda: not self._volumes(),
                                      sleep_time=2,
-                                     time_out=CONF.volume_time_out)
+                                     time_out=(CONF.volume_time_out if wait
+                                               else 10))
                     return []
                 except exception.PollTimeOut:
                     pass

@@ -17,7 +17,7 @@ A delete waits a while for the compute server to go
 longer, for a host that is slow or out of reach, and Cinder and the message
 bus may fail for a time. The instance then stays in its DELETING task, with
 what is left of it. This looks for such instances and deletes what is left
-again, in one step without a wait, until nothing is; only then is the
+again, in one step without a wait for Nova, until nothing is; only then is the
 instance deleted. A cluster is deleted once its last member is.
 
 The task managers all look: the one that makes the task its own
@@ -33,6 +33,7 @@ from sqlalchemy.sql import expression
 from trove.cluster.models import DBCluster
 from trove.cluster.tasks import ClusterTasks
 from trove.common import cfg
+from trove.common import context as trove_context
 from trove.common import exception
 from trove.common import timeutils
 from trove.instance.models import DBInstance
@@ -47,7 +48,7 @@ LOG = logging.getLogger(__name__)
 _running = threading.Lock()
 
 
-def scan(context):
+def scan():
     """One look, on a thread of its own: Nova and Cinder may be slow to
     answer, and the other periodic tasks are not to wait for them. Nothing
     is done while the look before is still under way.
@@ -58,7 +59,7 @@ def scan(context):
 
     def run():
         try:
-            finish_all(context)
+            finish_all()
         except Exception:
             LOG.exception("The look for unfinished deletes failed.")
         finally:
@@ -75,8 +76,8 @@ def scan(context):
 
 
 def _unfinished(model, task):
-    """(id, when the delete was asked) of what no task manager works on. A
-    delete asked a moment ago may still be on its way to one.
+    """(id, tenant, when the delete was asked) of what no task manager works
+    on. A delete asked a moment ago may still be on its way to one.
     """
     before = timeutils.utcnow() - datetime.timedelta(
         seconds=CONF.delete_retry_interval)
@@ -86,23 +87,28 @@ def _unfinished(model, task):
             model.task_id == task.code,
             model.task_owner.is_(None),
             model.updated < before).all()
-    return [(row.id, row.updated) for row in rows]
+    return [(row.id, row.tenant_id, row.updated) for row in rows]
 
 
-def finish_all(context):
+def finish_all():
     for kind, model, task, finish in (
             ('instance', DBInstance, InstanceTasks.DELETING,
              _finish_instance),
             # After the instances: the members may just have gone.
             ('cluster', DBCluster, ClusterTasks.DELETING, _finish_cluster)):
-        for target_id, asked_at in _unfinished(model, task):
+        for target_id, tenant_id, asked_at in _unfinished(model, task):
             if not ownership.claim(kind, target_id):
                 continue
             try:
-                finish(context, target_id, asked_at)
-            except exception.ModelNotFoundError:
-                LOG.info("The %s %s was deleted meanwhile.", kind, target_id)
+                finish(trove_context.TroveContext(project_id=tenant_id,
+                                                  is_admin=True),
+                       target_id, asked_at)
             except Exception as ex:
+                if model.find_by(id=target_id).deleted:
+                    # By the task manager that was asked again.
+                    LOG.info("The %s %s was deleted meanwhile.", kind,
+                             target_id)
+                    continue
                 LOG.exception("Failed to finish the delete of %s %s.", kind,
                               target_id)
                 if kind == 'instance':

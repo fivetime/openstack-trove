@@ -604,7 +604,7 @@ class Manager(periodic_task.PeriodicTasks):
             """The instances and clusters whose delete was begun and is
             not finished: what is left of them deleted again.
             """
-            deletion.scan(self.admin_context)
+            deletion.scan()
 
     def cluster_event(self, context, cluster_id, instance_id, kind,
                       payload=None, sent=None):

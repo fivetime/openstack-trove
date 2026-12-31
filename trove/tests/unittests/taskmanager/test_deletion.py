@@ -17,7 +17,9 @@ from trove.cluster.models import DBCluster
 from trove.cluster.tasks import ClusterTasks
 from trove.common import exception
 from trove.common import timeutils
+from trove.instance import models as inst_models
 from trove.instance.models import DBInstance
+from trove.instance import service_status as srvstatus
 from trove.instance.tasks import InstanceTasks
 from trove.taskmanager import deletion
 from trove.taskmanager import models
@@ -36,6 +38,7 @@ class DeletionTest(test_ownership.OwnershipTestBase):
             if row[0] in [made.id for made in self.made]])
         self.tasks = mock.Mock()
         self.tasks.delete_async.return_value = []
+        self.real_load = models.BuiltInstanceTasks.load
         self.built = mock.Mock(return_value=self.tasks)
         self.patch(models.BuiltInstanceTasks, 'load', self.built)
 
@@ -62,18 +65,38 @@ class DeletionTest(test_ownership.OwnershipTestBase):
             return []
         self.tasks.delete_async.side_effect = look
 
-        deletion.finish_all(mock.Mock())
+        deletion.finish_all()
 
         self.tasks.delete_async.assert_called_once()
         self.assertIsNone(DBInstance.find_by(id=instance_id).task_owner)
         self.assertIsNone(self._fault(instance_id))
+
+    def test_the_instance_of_a_tenant_is_loaded(self):
+        # The real load, which refuses the instance to another tenant.
+        instance_id, asked = self._deleting()
+        self.patch(models.BuiltInstanceTasks, 'load', self.real_load)
+        self.patch(inst_models, 'load_server', mock.Mock())
+        self.patch(inst_models, 'load_simple_instance_addresses', mock.Mock())
+        self.patch(inst_models.InstanceServiceStatus, 'find_by', mock.Mock(
+            return_value=inst_models.InstanceServiceStatus(
+                srvstatus.ServiceStatuses.HEALTHY, instance_id=instance_id)))
+        self.patch(inst_models.datastore_models.DatastoreVersion,
+                   'load_by_uuid', mock.Mock())
+        self.patch(inst_models.datastore_models.Datastore, 'load',
+                   mock.Mock())
+        done = []
+        self.patch(models.BuiltInstanceTasks, 'delete_async',
+                   lambda tasks, asked_at: done.append(
+                       (tasks.id, tasks.context.project_id, asked_at)))
+        deletion.finish_all()
+        self.assertEqual([(instance_id, 't', asked)], done)
 
     def test_an_instance_without_a_server_is_finished(self):
         self._deleting()
         self.built.side_effect = exception.UnprocessableEntity
         fresh = mock.Mock(return_value=self.tasks)
         self.patch(models.FreshInstanceTasks, 'load', fresh)
-        deletion.finish_all(mock.Mock())
+        deletion.finish_all()
         fresh.assert_called_once()
         self.tasks.delete_async.assert_called_once()
 
@@ -81,13 +104,13 @@ class DeletionTest(test_ownership.OwnershipTestBase):
         self._deleting(age=5)
         self._deleting(owner=test_ownership.ELSEWHERE)
         self._asked('instance', self._instance(InstanceTasks.NONE), 120)
-        deletion.finish_all(mock.Mock())
+        deletion.finish_all()
         self.tasks.delete_async.assert_not_called()
 
     def test_another_task_manager_took_it_first(self):
         self._deleting()
         self.patch(ownership, 'claim', mock.Mock(return_value=False))
-        deletion.finish_all(mock.Mock())
+        deletion.finish_all()
         self.tasks.delete_async.assert_not_called()
 
     def test_a_task_is_claimed_once(self):
@@ -99,8 +122,10 @@ class DeletionTest(test_ownership.OwnershipTestBase):
 
     def test_one_that_fails_does_not_stop_the_others(self):
         first, second = self._deleting()[0], self._deleting()[0]
-        self.tasks.delete_async.side_effect = Exception('Nova is down')
-        deletion.finish_all(mock.Mock())
+        self.tasks.delete_async.side_effect = exception.ModelNotFoundError
+        with mock.patch.object(deletion.LOG, 'exception') as log:
+            deletion.finish_all()
+        self.assertEqual(2, log.call_count)
         self.assertEqual(2, self.tasks.delete_async.call_count)
         for instance_id in (first, second):
             row = DBInstance.find_by(id=instance_id)
@@ -111,7 +136,7 @@ class DeletionTest(test_ownership.OwnershipTestBase):
         slow, stuck = self._deleting()[0], self._deleting(age=3600)[0]
         self.tasks.delete_async.return_value = ['volume v (in-use)']
         with mock.patch.object(deletion.LOG, 'error') as error:
-            deletion.finish_all(mock.Mock())
+            deletion.finish_all()
         error.assert_called_once()
         self.assertIsNone(self._fault(slow))
         self.assertEqual('Left: volume v (in-use)',
@@ -122,7 +147,7 @@ class DeletionTest(test_ownership.OwnershipTestBase):
         self._asked('cluster', cluster_id, 120)
         member, _asked = self._deleting(cluster_id=cluster_id)
         self.tasks.delete_async.return_value = ['compute server s']
-        deletion.finish_all(mock.Mock())
+        deletion.finish_all()
         self.assertFalse(DBCluster.find_by(id=cluster_id).deleted)
 
         def gone(asked_at):
@@ -131,7 +156,7 @@ class DeletionTest(test_ownership.OwnershipTestBase):
             row.save()
             return []
         self.tasks.delete_async.side_effect = gone
-        deletion.finish_all(mock.Mock())
+        deletion.finish_all()
         cluster = DBCluster.find_by(id=cluster_id)
         self.assertTrue(cluster.deleted)
         self.assertEqual(ClusterTasks.NONE, cluster.task_status)
@@ -139,11 +164,11 @@ class DeletionTest(test_ownership.OwnershipTestBase):
     def test_one_look_at_a_time(self):
         with mock.patch.object(deletion, 'finish_all') as finish:
             with deletion._running:
-                self.assertIsNone(deletion.scan(mock.Mock()))
+                self.assertIsNone(deletion.scan())
             finish.assert_not_called()
             finish.side_effect = Exception('no database')
-            deletion.scan(mock.Mock()).join(10)
-            deletion.scan(mock.Mock()).join(10)
+            deletion.scan().join(10)
+            deletion.scan().join(10)
         self.assertEqual(2, finish.call_count)
 
     def test_members_still_being_deleted_do_not_hold_the_cluster_up(self):

@@ -300,27 +300,27 @@ class DeleteResourcesTest(trove_testtools.TestCase):
         vol.delete.assert_called_once_with()
         models.notification.TroveInstanceDelete.assert_not_called()
 
-    def test_another_look_waits_for_nothing(self):
-        vol = self._volume('available')
-        self.instance._volume_client.volumes.list.return_value = [vol]
+    def test_another_look_waits_a_moment_for_what_cinder_deletes(self):
+        for status, asked in (('available', 1), ('deleting', 0)):
+            vol = self._volume(status)
+            self.instance._volume_client.volumes.list.side_effect = [
+                [vol], [vol], []]
+            with patch.object(models.utils, 'poll_until',
+                              side_effect=lambda f, **kw: (f(), f())) as poll:
+                self.assertEqual(
+                    [], self.instance._delete_resources(Mock(), wait=False))
+            self.assertEqual(10, poll.call_args.kwargs['time_out'])
+            self.assertEqual(asked, vol.delete.call_count)
 
+    def test_another_look_does_not_wait_for_a_volume_cinder_keeps(self):
+        vol = self._volume('in-use')
+        vol.delete.side_effect = Exception('it is attached')
+        self.instance._volume_client.volumes.list.return_value = [vol]
         with patch.object(models.utils, 'poll_until') as poll:
             self.assertEqual(
-                ['volume vol-1 (available)'],
+                ['volume vol-1 (in-use)'],
                 self.instance._delete_resources(Mock(), wait=False))
-
         poll.assert_not_called()
-        vol.delete.assert_called_once_with()
-
-    def test_a_volume_that_is_being_deleted_is_left_to_it(self):
-        vol = self._volume('deleting')
-        self.instance._volume_client.volumes.list.return_value = [vol]
-
-        self.assertEqual(
-            ['volume vol-1 (deleting)'],
-            self.instance._delete_resources(Mock(), wait=False))
-
-        vol.delete.assert_not_called()
 
     def test_only_the_volume_of_the_instance_is_deleted(self):
         other = self._volume('available', name='trove-instance-id-2')
