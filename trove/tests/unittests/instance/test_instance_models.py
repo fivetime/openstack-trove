@@ -247,6 +247,11 @@ class DeleteResourcesTest(trove_testtools.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def _volume(self, status, name='trove-instance-id'):
+        vol = Mock(id='vol-1', status=status)
+        vol.name = name
+        return vol
+
     def test_delete_resources_deletes_guest_queues(self):
         self.instance._delete_resources(Mock())
 
@@ -256,39 +261,91 @@ class DeleteResourcesTest(trove_testtools.TestCase):
         # A failure to delete the queues must not stop the deletion.
         self.instance._guest.delete_queue.side_effect = Exception('boom')
 
-        self.instance._delete_resources(Mock())
+        self.assertEqual(['message queues of the guest agent'],
+                         self.instance._delete_resources(Mock()))
 
         self.instance._volume_client.volumes.list.assert_called_once()
 
     def test_delete_resources_waits_for_a_kept_volume(self):
         # A data volume Nova keeps is still attached for a moment after the
         # server is gone: it is deleted once Cinder has it detached.
-        vol = Mock(id='vol-1', status='in-use')
-        self.instance._volume_client.volumes.list.return_value = [vol]
+        vol = self._volume('in-use')
+        self.instance._volume_client.volumes.list.side_effect = [[vol], []]
         self.instance._volume_client.volumes.get.side_effect = [
             Mock(status='detaching'), Mock(status='available')]
 
-        with patch.object(models.utils, 'poll_until',
-                          side_effect=lambda f, **kw: (f(), f())):
-            self.instance._delete_resources(Mock())
+        looks = []
+
+        def poll(f, **kw):
+            while not f():
+                looks.append(1)
+                self.assertLess(len(looks), 5)
+
+        with patch.object(models.utils, 'poll_until', side_effect=poll):
+            self.assertEqual([], self.instance._delete_resources(Mock()))
 
         self.assertEqual(
             2, self.instance._volume_client.volumes.get.call_count)
         vol.delete.assert_called_once_with()
 
     def test_delete_resources_deletes_a_volume_still_attached(self):
-        vol = Mock(id='vol-1', status='in-use')
+        vol = self._volume('in-use')
         self.instance._volume_client.volumes.list.return_value = [vol]
 
         with patch.object(models.utils, 'poll_until',
                           side_effect=exception.PollTimeOut):
-            self.instance._delete_resources(Mock())
+            self.assertEqual(['volume vol-1 (in-use)'],
+                             self.instance._delete_resources(Mock()))
 
         vol.delete.assert_called_once_with()
+        models.notification.TroveInstanceDelete.assert_not_called()
+
+    def test_another_look_waits_for_nothing(self):
+        vol = self._volume('available')
+        self.instance._volume_client.volumes.list.return_value = [vol]
+
+        with patch.object(models.utils, 'poll_until') as poll:
+            self.assertEqual(
+                ['volume vol-1 (available)'],
+                self.instance._delete_resources(Mock(), wait=False))
+
+        poll.assert_not_called()
+        vol.delete.assert_called_once_with()
+
+    def test_a_volume_that_is_being_deleted_is_left_to_it(self):
+        vol = self._volume('deleting')
+        self.instance._volume_client.volumes.list.return_value = [vol]
+
+        self.assertEqual(
+            ['volume vol-1 (deleting)'],
+            self.instance._delete_resources(Mock(), wait=False))
+
+        vol.delete.assert_not_called()
+
+    def test_only_the_volume_of_the_instance_is_deleted(self):
+        other = self._volume('available', name='trove-instance-id-2')
+        self.instance._volume_client.volumes.list.return_value = [other]
+
+        self.assertEqual([], self.instance._delete_resources(Mock()))
+
+        other.delete.assert_not_called()
+
+    def test_volumes_that_cannot_be_told_keep_the_instance(self):
+        self.instance._volume_client.volumes.list.side_effect = (
+            Exception('Cinder is down'))
+
+        self.assertEqual(['volumes (cannot tell: Cinder is down)'],
+                         self.instance._delete_resources(Mock()))
+
+    def test_a_failed_notification_does_not_keep_the_instance(self):
+        models.notification.TroveInstanceDelete.side_effect = (
+            Exception('no such flavor'))
+
+        self.assertEqual([], self.instance._delete_resources(Mock()))
 
     def test_delete_resources_does_not_wait_for_a_free_volume(self):
-        vol = Mock(id='vol-1', status='available')
-        self.instance._volume_client.volumes.list.return_value = [vol]
+        vol = self._volume('available')
+        self.instance._volume_client.volumes.list.side_effect = [[vol], []]
 
         self.instance._delete_resources(Mock())
 
@@ -343,9 +400,33 @@ class InstanceQueueCleanupTest(trove_testtools.TestCase):
     def test_keep_queues_when_server_removal_times_out(self):
         with patch.object(models.utils, 'poll_until',
                           side_effect=exception.PollTimeOut):
-            self.instance._delete_resources(timeutils.utcnow())
+            self.assertEqual(
+                ['compute server server-id'],
+                self.instance._delete_resources(timeutils.utcnow()))
 
         self.instance.guest.delete_queue.assert_not_called()
+        # Neither is it told to be deleted.
+        self.notification.assert_not_called()
+
+    def test_another_look_at_a_server_that_is_still_there(self):
+        server = self.instance.nova_client.servers.get.return_value
+        self.instance.server_status_matches.return_value = True
+
+        self.assertEqual(
+            ['compute server server-id'],
+            self.instance._delete_resources(timeutils.utcnow(), wait=False))
+
+        server.delete.assert_called_once_with()
+        self.instance.guest.stop_db.assert_not_called()
+
+    def test_an_instance_with_something_left_is_not_deleted(self):
+        self.instance.update_db = Mock()
+        with patch.object(models.utils, 'poll_until',
+                          side_effect=exception.PollTimeOut):
+            self.assertEqual(['compute server server-id'],
+                             self.instance.delete_async())
+
+        self.instance.update_db.assert_not_called()
 
     def test_keep_queues_when_nova_unavailable(self):
         self.instance.nova_client.servers.get.side_effect = (
@@ -361,10 +442,52 @@ class InstanceQueueCleanupTest(trove_testtools.TestCase):
         self.instance.guest.delete_queue.side_effect = (
             messaging.MessageDeliveryFailure('RabbitMQ unavailable'))
 
-        self.instance._delete_resources(timeutils.utcnow())
+        self.assertEqual(
+            ['message queues of the guest agent'],
+            self.instance._delete_resources(timeutils.utcnow()))
 
         self.instance.guest.delete_queue.assert_called_once()
-        self.notification.return_value.notify.assert_called_once()
+        self.instance._volume_client.volumes.list.assert_called_once()
+
+
+class AskedDeleteTest(trove_testtools.TestCase):
+    """What the API does with a delete."""
+
+    def setUp(self):
+        super(AskedDeleteTest, self).setUp()
+        self.instance = models.BaseInstance(
+            Mock(), Mock(id='i', tenant_id='t', cluster_id=None,
+                         datastore_version_id=None), Mock(), None)
+        self.instance.update_db = Mock()
+        self.instance.get_flavor = Mock(return_value=Mock(ram=1))
+        for name in ('is_building', 'slaves'):
+            patcher = patch.object(models.BaseInstance, name, None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.quotas = patch.object(
+            models, 'run_with_quotas',
+            side_effect=lambda tenant, deltas, f: f()).start()
+        self.api = patch.object(models.task_api, 'API').start().return_value
+        self.addCleanup(patch.stopall)
+
+    def test_the_quota_is_given_back_once(self):
+        self.instance.db_info.task_status = models.InstanceTasks.NONE
+        self.instance.delete()
+        self.quotas.assert_called_once()
+
+        self.instance.db_info.task_status = models.InstanceTasks.DELETING
+        self.instance.delete()
+        self.quotas.assert_called_once()
+        self.assertEqual(2, self.api.delete_instance.call_count)
+
+    def test_a_delete_nobody_was_told_of_is_on_record(self):
+        self.instance.db_info.task_status = models.InstanceTasks.NONE
+        self.api.delete_instance.side_effect = Exception('no bus')
+        self.instance.delete()
+        self.instance.update_db.assert_called_once()
+
+        self.patch_conf_property('delete_retry_interval', 0)
+        self.assertRaisesRegex(Exception, 'no bus', self.instance.delete)
 
 
 class CreateInstanceTest(trove_testtools.TestCase):

@@ -286,18 +286,8 @@ class MongoDbClusterTasks(task_models.ClusterTasks):
         LOG.debug("begin shrink_cluster for MongoDB cluster %s", cluster_id)
 
         def _shrink_cluster():
-            def all_instances_marked_deleted():
-                non_deleted_instances = DBInstance.find_all(
-                    cluster_id=cluster_id, deleted=False).all()
-                non_deleted_ids = [db_instance.id for db_instance
-                                   in non_deleted_instances]
-                return not bool(
-                    set(instance_ids).intersection(set(non_deleted_ids))
-                )
             try:
-                utils.poll_until(all_instances_marked_deleted,
-                                 sleep_time=2,
-                                 time_out=CONF.cluster_delete_time_out)
+                self.wait_for_deletes(cluster_id, instance_ids)
             except PollTimeOut:
                 LOG.error("timeout for instances to be marked as deleted.")
                 return
@@ -372,13 +362,7 @@ class MongoDbClusterTasks(task_models.ClusterTasks):
                                             but=(instance_id,))
                 self.get_guest(primary).remove_members([host])
             Instance.delete(load_any_instance(context, instance_id))
-
-            def marked_deleted():
-                return instance_id not in [
-                    db_instance.id for db_instance in DBInstance.find_all(
-                        cluster_id=cluster_id, deleted=False).all()]
-            utils.poll_until(marked_deleted, sleep_time=2,
-                             time_out=CONF.cluster_delete_time_out)
+            self.wait_for_deletes(cluster_id, [instance_id])
 
         timeout = Timeout(CONF.cluster_usage_timeout)
         try:

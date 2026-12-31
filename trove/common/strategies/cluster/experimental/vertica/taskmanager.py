@@ -23,7 +23,6 @@ from trove.common.strategies.cluster import base
 from trove.common.strategies.cluster.experimental.vertica import (
     api as vertica_api)
 from trove.common.strategies.cluster.experimental.vertica import communal
-from trove.common import utils
 from trove.instance.models import DBInstance
 from trove.instance.models import Instance
 from trove.instance.models import load_any_instance
@@ -374,13 +373,7 @@ class VerticaClusterTasks(task_models.ClusterTasks):
 
         def _remove_member():
             Instance.delete(load_any_instance(context, instance_id))
-
-            def marked_deleted():
-                return instance_id not in [
-                    db_instance.id for db_instance in DBInstance.find_all(
-                        cluster_id=cluster_id, deleted=False).all()]
-            utils.poll_until(marked_deleted, sleep_time=2,
-                             time_out=CONF.cluster_delete_time_out)
+            self.wait_for_deletes(cluster_id, [instance_id])
 
         timeout = Timeout(CONF.cluster_usage_timeout)
         try:

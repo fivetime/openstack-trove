@@ -339,9 +339,9 @@ common_opts = [
                     'died before it finished them (a task manager that '
                     'stops on purpose finishes them first, within '
                     'graceful_shutdown_timeout). A build of them ends in '
-                    'error, a delete is left to be asked again, any other '
-                    'task is cleared; the instance gets a fault that says '
-                    'so. With a [coordination] backend_url any task '
+                    'error, a delete is carried on (delete_retry_interval), '
+                    'any other task is cleared; the instance gets a fault '
+                    'that says so. With a [coordination] backend_url any task '
                     'manager can tell; without one only a task manager '
                     'started after the dead one on the same host. 0 turns '
                     'it off.'),
@@ -579,7 +579,20 @@ common_opts = [
     cfg.StrOpt('block_device_mapping', default='vdb',
                help='Block device to map onto the created instance.'),
     cfg.IntOpt('server_delete_time_out', default=60,
-               help='Maximum time (in seconds) to wait for a server delete.'),
+               help='Maximum time (in seconds) to wait for a server delete. '
+                    'An instance whose server takes longer is finished by '
+                    'the look every delete_retry_interval.'),
+    cfg.IntOpt('delete_retry_interval', default=60, min=0,
+               help='Seconds between two looks of a task manager for the '
+                    'instances and clusters whose delete was begun and is '
+                    'not finished: what is left of them (the server, the '
+                    'volumes, the message queues) is deleted again, and '
+                    'they are deleted once it is gone. 0 turns it off: such '
+                    'an instance has to be deleted again.'),
+    cfg.IntOpt('delete_stuck_after', default=60 * 30, min=0,
+               help='Seconds after which a delete that is not finished is '
+                    'logged as an error at every look, and recorded as the '
+                    'fault of the instance. It is still tried again.'),
     cfg.IntOpt('volume_time_out', default=60,
                help='Maximum time (in seconds) to wait for a volume attach.'),
     cfg.IntOpt('reboot_time_out', default=60 * 2,

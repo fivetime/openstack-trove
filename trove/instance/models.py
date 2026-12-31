@@ -798,7 +798,20 @@ class BaseInstance(SimpleInstance):
 
             self.update_db(task_status=InstanceTasks.DELETING,
                            configuration_id=None)
-            task_api.API(self.context).delete_instance(self.id)
+            try:
+                task_api.API(self.context).delete_instance(self.id)
+            except Exception:
+                if not CONF.delete_retry_interval:
+                    raise
+                # It is on record: a task manager finds it.
+                LOG.exception("Failed to tell a task manager to delete "
+                              "instance %s", self.id)
+
+        if self.db_info.task_status == InstanceTasks.DELETING:
+            # Asked again while it is being deleted: the quota was given
+            # back the first time.
+            return _delete_resources()
+
         flavor = self.get_flavor()
         deltas = {'instances': -1, 'ram': -flavor.ram}
         if self.volume_support:
@@ -814,13 +827,18 @@ class BaseInstance(SimpleInstance):
         return server.status.upper() in (
             status.upper() for status in expected_status)
 
-    def _delete_resources(self, deleted_at):
+    def _delete_resources(self, deleted_at, wait=True):
         """Delete the openstack resources related to an instance.
 
-        Deleting the instance should not break or raise exceptions because
-        the end users want their instances to be deleted anyway. Cloud operator
-        should consider the way to clean up orphan resources afterwards, e.g.
-        using the naming convention.
+        Returns what is not gone yet of the compute server, the volumes and
+        the message queues of the guest agent, in words; the instance is
+        only deleted once that is nothing. Every step can be done again:
+        without ``wait`` this is one more look at a delete that was begun
+        before, which neither stops the database nor waits for anything.
+
+        A failure to delete anything else does not keep the instance. Cloud
+        operator should consider the way to clean up such orphan resources
+        afterwards, e.g. using the naming convention.
         """
         LOG.info("Starting to delete resources for instance %s", self.id)
 
@@ -836,8 +854,8 @@ class BaseInstance(SimpleInstance):
                 # We specifically don't want to attempt to stop db if
                 # the server is in 'ERROR' or 'FAILED" state, as it will
                 # result in a long timeout
-                if self.server_status_matches(['ACTIVE', 'SHUTDOWN'],
-                                              server=self):
+                if wait and self.server_status_matches(
+                        ['ACTIVE', 'SHUTDOWN'], server=self):
                     LOG.debug("Stopping datastore on instance %s before "
                               "deleting any resources.", self.id)
                     self.guest.stop_db()
@@ -852,10 +870,12 @@ class BaseInstance(SimpleInstance):
             if old_server:
                 try:
                     LOG.info("Deleting server for instance %s", self.id)
-                    self.server.delete()
+                    old_server.delete()
+                except nova_exceptions.NotFound:
+                    server_deleted = True
                 except Exception as e:
-                    LOG.warning("Failed to delete compute server %s",
-                                self.server_id, str(e))
+                    LOG.warning("Failed to delete compute server %s, "
+                                "error: %s", self.server_id, str(e))
 
         # Neutron ports (floating IP)
         try:
@@ -916,53 +936,102 @@ class BaseInstance(SimpleInstance):
             except nova_exceptions.NotFound:
                 return True
 
-        if old_server:
+        if old_server and not server_deleted:
             try:
-                LOG.info("Waiting for compute server %s removal for "
-                         "instance %s", self.server_id, self.id)
-                utils.poll_until(server_is_finished, sleep_time=2,
-                                 time_out=CONF.server_delete_time_out)
-                server_deleted = True
+                if wait:
+                    LOG.info("Waiting for compute server %s removal for "
+                             "instance %s", self.server_id, self.id)
+                    utils.poll_until(server_is_finished, sleep_time=2,
+                                     time_out=CONF.server_delete_time_out)
+                    server_deleted = True
+                else:
+                    server_deleted = server_is_finished()
             except exception.PollTimeOut:
-                LOG.warning("Failed to delete instance %(instance_id)s: "
-                            "Timeout deleting compute server %(vm_id)s",
+                LOG.warning("Timeout deleting compute server %(vm_id)s of "
+                            "instance %(instance_id)s",
                             {'instance_id': self.id, 'vm_id': self.server_id})
-
-        # Message queues of the guest agent. Only once the compute server is
-        # gone, so that the agent does not declare them again.
-        if server_deleted:
-            try:
-                LOG.info("Deleting message queues of the guest agent for "
-                         "instance %s", self.id)
-                self.guest.delete_queue()
             except Exception as e:
-                LOG.warning("Failed to delete message queues of the guest "
-                            "agent for instance %s, error: %s", self.id,
+                LOG.warning("Failed to look for compute server %s of "
+                            "instance %s, error: %s", self.server_id, self.id,
                             str(e))
 
-        # Cinder volume.
-        vols = self.volume_client.volumes.list(
-            search_opts={'name': f'trove-{self.id}'})
-        for vol in vols:
-            LOG.info(f"Deleting volume {vol.id} for instance {self.id}")
+        # The guest agent of a server that is there declares its queues
+        # again, and Cinder does not delete a volume that is attached.
+        if not server_deleted:
+            return ['compute server %s' % self.server_id]
 
-            try:
-                # A volume Nova keeps (data_volume_delete_on_termination
-                # off) is detached after the server is gone, and Cinder
-                # refuses to delete it until then.
-                self._wait_volume_detached(vol)
-                vol.delete()
-            except Exception as e:
-                LOG.warning(f"Failed to delete volume {vol.id}({vol.status}) "
-                            f"for instance {self.id}, error: {str(e)}")
+        left = []
+        try:
+            LOG.info("Deleting message queues of the guest agent for "
+                     "instance %s", self.id)
+            self.guest.delete_queue()
+        except Exception as e:
+            LOG.warning("Failed to delete message queues of the guest "
+                        "agent for instance %s, error: %s", self.id, str(e))
+            left.append('message queues of the guest agent')
 
-        notification.TroveInstanceDelete(
-            instance=self,
-            deleted_at=timeutils.isotime(deleted_at),
-            server=old_server
-        ).notify()
+        left.extend(self._delete_volumes(wait))
+        if left:
+            return left
+
+        try:
+            notification.TroveInstanceDelete(
+                instance=self,
+                deleted_at=timeutils.isotime(deleted_at),
+                server=old_server
+            ).notify()
+        except Exception:
+            # Everything is gone: the instance is too.
+            LOG.exception("Failed to notify the delete of instance %s",
+                          self.id)
 
         LOG.info("Finished to delete resources for instance %s", self.id)
+        return []
+
+    def _volumes(self):
+        """The volumes of the instance, by the name they were given. Some
+        Cinder deployments match a part of the name.
+        """
+        name = 'trove-%s' % self.id
+        vols = self.volume_client.volumes.list(search_opts={'name': name})
+        return [vol for vol in vols if vol.name == name]
+
+    def _delete_volumes(self, wait):
+        """Returns the volumes that are not gone yet, in words."""
+        try:
+            vols = self._volumes()
+            if not vols:
+                return []
+            for vol in vols:
+                if vol.status == 'deleting':
+                    continue
+                LOG.info("Deleting volume %s for instance %s", vol.id,
+                         self.id)
+                try:
+                    # A volume Nova keeps (data_volume_delete_on_termination
+                    # off) is detached after the server is gone, and Cinder
+                    # refuses to delete it until then.
+                    if wait:
+                        self._wait_volume_detached(vol)
+                    vol.delete()
+                except Exception as e:
+                    LOG.warning("Failed to delete volume %s(%s) for instance "
+                                "%s, error: %s", vol.id, vol.status, self.id,
+                                str(e))
+            if wait:
+                try:
+                    utils.poll_until(lambda: not self._volumes(),
+                                     sleep_time=2,
+                                     time_out=CONF.volume_time_out)
+                    return []
+                except exception.PollTimeOut:
+                    pass
+            return ['volume %s (%s)' % (vol.id, vol.status)
+                    for vol in self._volumes()]
+        except Exception as e:
+            LOG.warning("Failed to look for the volumes of instance %s, "
+                        "error: %s", self.id, str(e))
+            return ['volumes (cannot tell: %s)' % e]
 
     def _wait_volume_detached(self, vol):
         if vol.status not in ('in-use', 'detaching', 'attaching',
@@ -986,9 +1055,18 @@ class BaseInstance(SimpleInstance):
             LOG.warning("Volume %s of instance %s is still attached",
                         vol.id, self.id)
 
-    def delete_async(self):
-        deleted_at = timeutils.utcnow()
-        self._delete_resources(deleted_at)
+    def delete_async(self, asked_at=None):
+        """Delete the instance. Returns what is left of it, in words: with
+        anything left it stays in its DELETING task, for
+        trove.taskmanager.deletion to finish.
+        ``asked_at``: when the delete was begun, for another look at it.
+        """
+        deleted_at = asked_at or timeutils.utcnow()
+        left = self._delete_resources(deleted_at, wait=asked_at is None)
+        if left:
+            LOG.warning("Instance %(id)s is not deleted yet, left: %(left)s",
+                        {'id': self.id, 'left': ', '.join(left)})
+            return left
         LOG.debug("Setting instance %s to be deleted.", self.id)
         # Also set FOREIGN KEY fields to NULL
         self.update_db(deleted=True, deleted_at=deleted_at,
@@ -1004,6 +1082,7 @@ class BaseInstance(SimpleInstance):
             # Delete associated security group for backward compatibility
             SecurityGroup.delete_for_instance(self.db_info.id, self.context,
                                               self.db_info.region_id)
+        return []
 
     @property
     def guest(self):

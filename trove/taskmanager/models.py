@@ -222,6 +222,20 @@ class ConfigurationMixin(object):
         return ret
 
 
+def cluster_has_members(cluster_id):
+    return bool(DBInstance.find_all(cluster_id=cluster_id,
+                                    deleted=False).all())
+
+
+def set_cluster_deleted(cluster_id):
+    LOG.debug("setting cluster %s as deleted.", cluster_id)
+    cluster = DBCluster.find_by(id=cluster_id)
+    cluster.deleted = True
+    cluster.deleted_at = timeutils.utcnow()
+    cluster.task_status = tasks.ClusterTasks.NONE
+    cluster.save()
+
+
 class ClusterTasks(Cluster):
 
     def update_statuses_on_failure(self, cluster_id, shard_id=None,
@@ -390,25 +404,44 @@ class ClusterTasks(Cluster):
         LOG.debug("begin delete_cluster for id: %s", cluster_id)
 
         def all_instances_marked_deleted():
-            db_instances = DBInstance.find_all(cluster_id=cluster_id,
-                                               deleted=False).all()
-            return len(db_instances) == 0
+            return not cluster_has_members(cluster_id)
 
         try:
             utils.poll_until(all_instances_marked_deleted,
                              sleep_time=2,
                              time_out=CONF.cluster_delete_time_out)
         except PollTimeOut:
-            LOG.error("timeout for instances to be marked as deleted.")
+            LOG.warning("Cluster %s is not deleted yet: its members are "
+                        "still being deleted.", cluster_id)
             return
 
-        LOG.debug("setting cluster %s as deleted.", cluster_id)
-        cluster = DBCluster.find_by(id=cluster_id)
-        cluster.deleted = True
-        cluster.deleted_at = timeutils.utcnow()
-        cluster.task_status = tasks.ClusterTasks.NONE
-        cluster.save()
+        set_cluster_deleted(cluster_id)
         LOG.debug("end delete_cluster for id: %s", cluster_id)
+
+    def wait_for_deletes(self, cluster_id, instance_ids):
+        """Wait until the members are deleted. A member whose server takes
+        longer than cluster_delete_time_out to go is still being deleted,
+        and is no reason to leave the other members as they were; raises
+        PollTimeOut for one that is not.
+        """
+        def left():
+            members = DBInstance.find_all(cluster_id=cluster_id,
+                                          deleted=False).all()
+            return [member for member in members if member.id in instance_ids]
+
+        try:
+            utils.poll_until(lambda: not left(), sleep_time=2,
+                             time_out=CONF.cluster_delete_time_out)
+        except PollTimeOut:
+            going = left()
+            if not CONF.delete_retry_interval or any(
+                    db_instance.task_status != InstanceTasks.DELETING
+                    for db_instance in going):
+                raise
+            LOG.warning("Cluster %(c)s goes on without waiting for the "
+                        "members that are still being deleted: %(i)s",
+                        {'c': cluster_id,
+                         'i': [db_instance.id for db_instance in going]})
 
     def rolling_restart_cluster(self, context, cluster_id, delay_sec=0,
                                 ordering_function=None, before_member=None):

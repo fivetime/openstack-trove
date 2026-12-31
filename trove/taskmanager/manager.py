@@ -34,6 +34,7 @@ import trove.extensions.mgmt.instances.models as mgmtmodels
 from trove.instance import models as inst_models
 from trove.instance.tasks import InstanceTasks
 from trove.quota.quota import QUOTAS
+from trove.taskmanager import deletion
 from trove.taskmanager import instance_repair
 from trove.taskmanager import models
 from trove.taskmanager import ownership
@@ -596,6 +597,14 @@ class Manager(periodic_task.PeriodicTasks):
             if taken:
                 LOG.warning("Took over %d tasks of task managers that are "
                             "gone.", taken)
+
+    if CONF.delete_retry_interval:
+        @periodic_task.periodic_task(spacing=CONF.delete_retry_interval)
+        def finish_deletes(self, context):
+            """The instances and clusters whose delete was begun and is
+            not finished: what is left of them deleted again.
+            """
+            deletion.scan(self.admin_context)
 
     def cluster_event(self, context, cluster_id, instance_id, kind,
                       payload=None, sent=None):

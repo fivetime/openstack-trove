@@ -30,9 +30,10 @@ an owner at two looks more than a grace period apart (a live owner holds
 a lapsed lock again within it) knows that owner is gone. It then takes
 the task over, in one statement
 against the others, and gives it up: a build ends in error, any other
-task is cleared, a delete is left to be asked again, and a fault on the
-instance says so. Nothing is resumed: what the task was given (passwords,
-configuration) was only in the message.
+task is cleared, and a fault on the instance says so. Nothing of these is
+resumed: what the task was given (passwords, configuration) was only in the
+message. A delete needs nothing but the id: it is carried on by
+``trove.taskmanager.deletion``.
 
 Without a backend only the processes of the same host can be told gone: a
 task manager that started again (its container restarted) takes over the
@@ -214,6 +215,21 @@ def _model(kind):
             else cluster_models.DBCluster)
 
 
+def claim(kind, target_id):
+    """Make the task of the instance or cluster this process's, unless a
+    task manager has it. Whether it was.
+    """
+    with _model(kind).query() as query:
+        return bool(query.filter_by(id=target_id, deleted=False).filter(
+            _model(kind).task_owner.is_(None)).update(
+                {'task_owner': PROCESS}, synchronize_session=False))
+
+
+def let_go(kind, target_id):
+    """The end of what ``claim`` began."""
+    _set_owner(kind, target_id, None, only_if=PROCESS)
+
+
 def _set_owner(kind, target_id, owner, only_if=None):
     """``task_owner`` of the instance or cluster, in one statement; with
     ``only_if``, only while it is that owner. Whether it was set.
@@ -316,6 +332,11 @@ def _give_up_instance(instance_id, owner):
     task = db_instance.task_status
     if task == InstanceTasks.NONE or task.is_error:
         return
+    if task == InstanceTasks.DELETING and CONF.delete_retry_interval:
+        LOG.warning("Instance %(i)s: task manager %(o)s stopped while "
+                    "deleting it; the delete is carried on.",
+                    {'i': instance_id, 'o': owner})
+        return
     if task == InstanceTasks.DELETING:
         LOG.warning("Instance %(i)s: task manager %(o)s stopped while "
                     "deleting it; delete it again.",
@@ -345,8 +366,11 @@ def _give_up_cluster(db_cluster, owner):
     if task in (ClusterTasks.NONE, ClusterTasks.DELETING):
         if task == ClusterTasks.DELETING:
             LOG.warning("Cluster %(c)s: task manager %(o)s stopped while "
-                        "deleting it; delete it again.",
-                        {'c': db_cluster.id, 'o': owner})
+                        "deleting it; %(next)s.",
+                        {'c': db_cluster.id, 'o': owner,
+                         'next': ("the delete is carried on"
+                                  if CONF.delete_retry_interval
+                                  else "delete it again")})
         return
     LOG.warning("Cluster %(c)s: task manager %(o)s stopped during %(t)s; "
                 "the task is cleared.",

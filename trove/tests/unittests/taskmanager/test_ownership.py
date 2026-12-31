@@ -36,11 +36,11 @@ BEFORE = '%s:1:0badf00d' % ownership._host(ownership.PROCESS)
 ELSEWHERE = 'taskmanager-elsewhere:1:0badf00d'
 
 
-class OwnershipTest(trove_testtools.TestCase):
+class OwnershipTestBase(trove_testtools.TestCase):
     """On the real tables."""
 
     def setUp(self):
-        super(OwnershipTest, self).setUp()
+        super(OwnershipTestBase, self).setUp()
         try:
             util.init_db()
         except exception.BadRequest:
@@ -81,6 +81,9 @@ class OwnershipTest(trove_testtools.TestCase):
             return DBInstanceFault.find_by(instance_id=instance_id)
         except exception.ModelNotFoundError:
             return None
+
+
+class OwnershipTest(OwnershipTestBase):
 
     def test_a_task_is_its_task_managers_while_it_runs(self):
         instance_id = self._instance(InstanceTasks.RESIZING)
@@ -175,7 +178,7 @@ class OwnershipTest(trove_testtools.TestCase):
                          'before going on.',
                          self._fault(instance_id).message)
 
-    def test_a_delete_given_up_is_left_to_be_asked_again(self):
+    def test_a_delete_given_up_is_carried_on(self):
         instance_id = self._instance(InstanceTasks.DELETING, owner=BEFORE)
         cluster_id = self._cluster(ClusterTasks.DELETING, owner=BEFORE)
         ownership.take_over_abandoned()
@@ -184,6 +187,14 @@ class OwnershipTest(trove_testtools.TestCase):
         self.assertEqual(ClusterTasks.DELETING,
                          DBCluster.find_by(id=cluster_id).task_status)
         self.assertIsNone(DBCluster.find_by(id=cluster_id).task_owner)
+        self.assertIsNone(self._fault(instance_id))
+
+    def test_a_delete_given_up_is_left_to_be_asked_again(self):
+        self.patch_conf_property('delete_retry_interval', 0)
+        instance_id = self._instance(InstanceTasks.DELETING, owner=BEFORE)
+        ownership.take_over_abandoned()
+        self.assertEqual('The delete was not finished: delete it again.',
+                         self._fault(instance_id).message)
 
     def test_a_cluster_build_given_up(self):
         cluster_id = self._cluster(ClusterTasks.BUILDING_INITIAL,

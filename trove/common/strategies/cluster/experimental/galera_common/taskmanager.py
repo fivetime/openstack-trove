@@ -306,21 +306,9 @@ class GaleraCommonClusterTasks(common_taskmanager.ClusterEntryTasksMixin,
                                   "cluster.", instance.id)
                 Instance.delete(instance)
 
-            # wait for instances to be deleted
-            def all_instances_marked_deleted():
-                non_deleted_instances = DBInstance.find_all(
-                    cluster_id=cluster_id, deleted=False).all()
-                non_deleted_ids = [db_instance.id for db_instance
-                                   in non_deleted_instances]
-                return not bool(
-                    set(removal_instance_ids).intersection(
-                        set(non_deleted_ids))
-                )
             try:
                 LOG.info("Deleting instances (%s)", removal_instance_ids)
-                utils.poll_until(all_instances_marked_deleted,
-                                 sleep_time=2,
-                                 time_out=CONF.cluster_delete_time_out)
+                self.wait_for_deletes(cluster_id, removal_instance_ids)
             except PollTimeOut:
                 LOG.error("timeout for instances to be marked as deleted.")
                 return

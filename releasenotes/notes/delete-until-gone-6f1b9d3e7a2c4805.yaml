@@ -1,0 +1,22 @@
+---
+features:
+  - |
+    A delete that takes longer than Trove waits for is finished later. The
+    task managers look every ``delete_retry_interval`` seconds (60; 0 turns
+    it off) for instances and clusters that are being deleted and that no
+    task manager works on, and delete what is left of them again. One that
+    is not gone after ``delete_stuck_after`` seconds (1800) is logged as an
+    error (``Delete stuck``) and has a fault that says what is left.
+fixes:
+  - |
+    An instance is deleted only once its server, its volumes and the message
+    queues of its guest agent are gone. When Nova took longer than
+    ``server_delete_time_out`` to delete the server, Trove gave up and
+    showed the instance as deleted, and its volumes and queues stayed for
+    good. The instance now stays in its delete until they are gone.
+  - |
+    A cluster whose members took longer than ``cluster_delete_time_out`` to
+    go stayed in its delete for good. It is deleted after its last member.
+  - |
+    Deleting an instance again while it is being deleted gave its quota back
+    a second time.
