@@ -77,6 +77,17 @@ def _referenced(column):
     return sa.select(column).where(column.isnot(None)).scalar_subquery()
 
 
+def purge_deleted_clusters_of(datastore_version_id):
+    """Remove the rows of the deleted clusters of a datastore version, which
+    refer to it for as long as they are there. Returns how many.
+    """
+    with _query(DBCluster) as query:
+        return query.filter(
+            DBCluster.datastore_version_id == datastore_version_id,
+            DBCluster.deleted == sa.true()
+        ).delete(synchronize_session=False)
+
+
 class Purge(object):
     """One purge of what was deleted before a cutoff time; ``counts``
     holds the rows removed (or, when dry, those that would be) per

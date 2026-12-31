@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    A datastore version that only deleted clusters used can be deleted: the
+    records of those clusters are purged with it. Before, the request failed
+    with an internal server error. A version that a cluster uses is refused
+    as being in use.

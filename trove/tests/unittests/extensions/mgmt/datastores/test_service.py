@@ -19,6 +19,8 @@ from unittest.mock import patch
 from glanceclient import exc as glance_exceptions
 import jsonschema
 
+from trove.cluster import models as cluster_models
+from trove.cluster.tasks import ClusterTasks
 from trove.common import clients
 from trove.common import exception
 from trove.common import wsgi
@@ -415,6 +417,47 @@ class TestDatastoreVersionController(trove_testtools.TestCase):
             exception.NotFound,
             config_params_cls.load_parameter_by_name,
             ver.id, param_name)
+
+    def _version(self):
+        name = self.random_name('dsversion')
+        models.update_datastore_version(
+            self.ds_name, name, 'mysql', self.random_uuid(), '', '', 1)
+        return models.DatastoreVersion.load(self.ds, name)
+
+    def _cluster(self, version, deleted):
+        cluster = cluster_models.DBCluster.create(
+            name=self.random_name('cluster'), tenant_id=self.random_uuid(),
+            task_status=ClusterTasks.NONE, datastore_version_id=version.id)
+        cluster.deleted = deleted
+        cluster.save()
+        self.addCleanup(cluster.delete)
+        return cluster
+
+    def test_delete_version_of_deleted_cluster(self):
+        ver, other = self._version(), self._version()
+        gone, kept = self._cluster(ver, True), self._cluster(other, True)
+
+        output = self.version_controller.delete(MagicMock(), mock.ANY, ver.id)
+
+        self.assertEqual(202, output.status)
+        self.assertRaises(
+            exception.DatastoreVersionNotFound,
+            models.DatastoreVersion.load_by_uuid, ver.id)
+        find = cluster_models.DBCluster.find_by
+        self.assertRaises(exception.ModelNotFoundError, find, id=gone.id)
+        self.assertEqual(other.id, find(id=kept.id).datastore_version_id)
+
+    def test_delete_version_of_cluster(self):
+        ver = self._version()
+        gone, live = self._cluster(ver, True), self._cluster(ver, False)
+
+        self.assertRaisesRegex(
+            exception.DatastoreVersionsInUse, 'in use by cluster',
+            self.version_controller.delete, MagicMock(), mock.ANY, ver.id)
+
+        models.DatastoreVersion.load_by_uuid(ver.id)
+        for cluster in (gone, live):
+            cluster_models.DBCluster.find_by(id=cluster.id)
 
     def test_index(self):
         output = self.version_controller.index(MagicMock(), mock.ANY)

@@ -15,6 +15,7 @@
 from oslo_log import log as logging
 
 from trove.backup import models as backup_model
+from trove.cluster import models as cluster_model
 from trove.common import apischema
 from trove.common.auth import admin_context
 from trove.common import clients
@@ -24,6 +25,7 @@ from trove.common import utils
 from trove.common import wsgi
 from trove.configuration import models as config_model
 from trove.datastore import models
+from trove.db import purge
 from trove.extensions.mgmt.datastores import views
 from trove.instance import models as instance_model
 
@@ -194,6 +196,11 @@ class DatastoreVersionController(wsgi.Controller):
         if len(configs) > 0:
             raise exception.DatastoreVersionsInUse(resource='configuration')
 
+        clusters = cluster_model.DBCluster.find_all(
+            datastore_version_id=id, deleted=0).all()
+        if len(clusters) > 0:
+            raise exception.DatastoreVersionsInUse(resource='cluster')
+
         datastore_version = models.DatastoreVersion.load_by_uuid(id)
         datastore = models.Datastore.load(datastore_version.datastore_id)
 
@@ -211,6 +218,13 @@ class DatastoreVersionController(wsgi.Controller):
 
         if datastore.default_version_id == datastore_version.id:
             models.update_datastore(datastore.name, None)
+
+        # Unlike a deleted instance or backup, a deleted cluster still
+        # refers to its version, and the database refuses to delete that.
+        purged = purge.purge_deleted_clusters_of(id)
+        if purged:
+            LOG.info("Purged %d deleted cluster(s) of datastore version %s",
+                     purged, id)
         datastore_version.delete()
         return wsgi.Result(None, 202)
 
