@@ -27,6 +27,7 @@ from trove.common import exception
 from trove.common.i18n import _
 from trove.common import policy
 from trove.common.strategies.cluster import strategy
+from trove.common import utils
 from trove.common import wsgi
 from trove.datastore import models as datastore_models
 from trove.extensions.common import models
@@ -34,7 +35,6 @@ from trove.extensions.common import views
 from trove.instance import models as instance_models
 from trove.instance.models import DBInstance
 
-from oslo_utils import strutils
 import webob.exc
 
 import trove.common.apischema as apischema
@@ -109,7 +109,8 @@ class DefaultRootController(BaseDatastoreRootController):
             raise exception.ClusterOperationNotSupported(
                 operation='show_root')
         LOG.info("Getting root enabled for instance '%s'.", instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         is_root_enabled = models.Root.load(context, instance_id)
         return wsgi.Result(views.RootEnabledView(is_root_enabled).data(), 200)
@@ -119,7 +120,8 @@ class DefaultRootController(BaseDatastoreRootController):
             raise exception.ClusterOperationNotSupported(
                 operation='enable_root')
         LOG.info("Enabling root for instance '%s'.", instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         password = DefaultRootController._get_password_from_body(body)
         root = models.Root.create(context, instance_id, password)
@@ -130,7 +132,8 @@ class DefaultRootController(BaseDatastoreRootController):
             raise exception.ClusterOperationNotSupported(
                 operation='disable_root')
         LOG.info("Disabling root for instance '%s'.", instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         is_root_enabled = models.Root.load(context, instance_id)
         if not is_root_enabled:
@@ -150,7 +153,8 @@ class ClusterRootController(DefaultRootController):
 
     def instance_root_index(self, req, tenant_id, instance_id):
         LOG.info("Getting root enabled for instance '%s'.", instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         try:
             is_root_enabled = models.ClusterRoot.load(context, instance_id)
@@ -184,7 +188,8 @@ class ClusterRootController(DefaultRootController):
     def instance_root_create(self, req, body, instance_id,
                              cluster_instances=None):
         LOG.info("Enabling root for instance '%s'.", instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         password = ClusterRootController._get_password_from_body(body)
         root = models.ClusterRoot.create(context, instance_id,
@@ -358,9 +363,9 @@ class UserController(ExtensionController):
 
     def index(self, req, tenant_id, instance_id):
         """Return all users."""
-        LOG.info("Listing users for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Listing users for instance '%(id)s'.", {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(context, 'user:index', instance_id)
         users, next_marker = models.Users.load(context, instance_id)
@@ -371,12 +376,9 @@ class UserController(ExtensionController):
 
     def create(self, req, body, tenant_id, instance_id):
         """Creates a set of users."""
-        LOG.info("Creating users for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n"
-                 "body: '%(body)s'\n'n",
-                 {"id": instance_id,
-                  "req": strutils.mask_password(req),
-                  "body": strutils.mask_password(body)})
+        LOG.info("Creating users for instance '%s'.", instance_id)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         instance = self.authorize_target_action(
             context, 'user:create', instance_id)
@@ -399,9 +401,10 @@ class UserController(ExtensionController):
         return wsgi.Result(None, 202)
 
     def delete(self, req, tenant_id, instance_id, id):
-        LOG.info("Delete instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        """Delete a user."""
+        LOG.info("Deleting a user for instance '%(id)s'.", {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(context, 'user:delete', instance_id)
         id = correct_id_with_req(id, req)
@@ -428,9 +431,9 @@ class UserController(ExtensionController):
 
     def show(self, req, tenant_id, instance_id, id):
         """Return a single user."""
-        LOG.info("Showing a user for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Showing a user for instance '%(id)s'.", {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(context, 'user:show', instance_id)
         id = correct_id_with_req(id, req)
@@ -448,9 +451,10 @@ class UserController(ExtensionController):
 
     def update(self, req, body, tenant_id, instance_id, id):
         """Change attributes for one user."""
-        LOG.info("Updating user attributes for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": strutils.mask_password(req)})
+        LOG.info("Updating user attributes for instance '%(id)s'.",
+                 {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(context, 'user:update', instance_id)
         id = correct_id_with_req(id, req)
@@ -479,9 +483,10 @@ class UserController(ExtensionController):
 
     def update_all(self, req, body, tenant_id, instance_id):
         """Change the password of one or more users."""
-        LOG.info("Updating user password for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": strutils.mask_password(req)})
+        LOG.info("Updating user password for instance '%(id)s'.",
+                 {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(context, 'user:update_all', instance_id)
         context.notification = notification.DBaaSUserChangePassword(
@@ -540,9 +545,9 @@ class UserAccessController(ExtensionController):
 
     def index(self, req, tenant_id, instance_id, user_id):
         """Show permissions for the given user."""
-        LOG.info("Showing user access for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Showing user access for instance '%(id)s'.",
+                 {"id": instance_id})
+        utils.log_request(LOG, req)
 
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(
@@ -560,9 +565,10 @@ class UserAccessController(ExtensionController):
 
     def update(self, req, body, tenant_id, instance_id, user_id):
         """Grant access for a user to one or more databases."""
-        LOG.info("Granting user access for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Granting user access for instance '%(id)s'.",
+                 {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(
             context, 'user_access:update', instance_id)
@@ -583,9 +589,10 @@ class UserAccessController(ExtensionController):
 
     def delete(self, req, tenant_id, instance_id, user_id, id):
         """Revoke access for a user."""
-        LOG.info("Revoking user access for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Revoking user access for instance '%(id)s'.",
+                 {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(
             context, 'user_access:delete', instance_id)
@@ -613,9 +620,8 @@ class SchemaController(ExtensionController):
 
     def index(self, req, tenant_id, instance_id):
         """Return all schemas."""
-        LOG.info("Listing schemas for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Listing schemas for instance '%(id)s'.", {"id": instance_id})
+        utils.log_request(LOG, req)
 
         context = req.environ[wsgi.CONTEXT_KEY]
         self.authorize_target_action(
@@ -628,12 +634,8 @@ class SchemaController(ExtensionController):
 
     def create(self, req, body, tenant_id, instance_id):
         """Creates a set of schemas."""
-        LOG.info("Creating schema for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n"
-                 "body: '%(body)s'\n'n",
-                 {"id": instance_id,
-                  "req": req,
-                  "body": body})
+        LOG.info("Creating schema for instance '%s'.", instance_id)
+        utils.log_request(LOG, req)
 
         context = req.environ[wsgi.CONTEXT_KEY]
         instance = self.authorize_target_action(
@@ -657,9 +659,10 @@ class SchemaController(ExtensionController):
         return wsgi.Result(None, 202)
 
     def delete(self, req, tenant_id, instance_id, id):
-        LOG.info("Deleting schema for instance '%(id)s'\n"
-                 "req : '%(req)s'\n\n",
-                 {"id": instance_id, "req": req})
+        LOG.info("Deleting schema for instance '%(id)s'.",
+                 {"id": instance_id})
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
         instance = self.authorize_target_action(
             context, 'database:delete', instance_id)

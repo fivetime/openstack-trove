@@ -73,7 +73,8 @@ class RedisRootController(DefaultRootController):
                               slave_instances=None):
         LOG.info("Enabling authentication for instance '%s'.",
                  instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
+
         context = req.environ[wsgi.CONTEXT_KEY]
 
         original_auth_password = self._get_original_auth_password(
@@ -106,7 +107,7 @@ class RedisRootController(DefaultRootController):
     def _instance_root_delete(self, req, instance_id, slave_instances=None):
         LOG.info("Disabling authentication for instance '%s'.",
                  instance_id)
-        LOG.info("req : '%s'\n\n", req)
+        utils.log_request(LOG, req)
         context = req.environ[wsgi.CONTEXT_KEY]
 
         is_root_enabled = RedisRoot.load(context, instance_id)

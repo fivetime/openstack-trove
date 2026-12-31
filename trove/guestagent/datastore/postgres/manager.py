@@ -144,6 +144,7 @@ class PostgresManager(cluster.PostgresqlMemberMixin, manager.Manager):
     @periodic_task.periodic_task(
         enabled=CONF.postgresql.enable_clean_wal_archives,
         spacing=180)
+    @guestagent_utils.database_is_running
     def clean_wal_archives(self, context):
         """Clean up the wal archives to free up disk space."""
         archive_command = self.app.get_config_param('archive_command')
