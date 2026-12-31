@@ -34,7 +34,6 @@ from trove.cluster.models import DBCluster
 from trove.cluster.tasks import ClusterTasks
 from trove.common import cfg
 from trove.common import context as trove_context
-from trove.common import exception
 from trove.common import timeutils
 from trove.instance.models import DBInstance
 from trove.instance.models import save_instance_fault
@@ -118,11 +117,8 @@ def finish_all():
 
 
 def _finish_instance(context, instance_id, asked_at):
-    try:
-        instance = models.BuiltInstanceTasks.load(context, instance_id)
-    except exception.UnprocessableEntity:
-        # Its server is gone.
-        instance = models.FreshInstanceTasks.load(context, instance_id)
+    # The one that loads without a server: it is mostly gone by now.
+    instance = models.FreshInstanceTasks.load(context, instance_id)
     left = instance.delete_async(asked_at=asked_at)
     if left:
         _check_stuck(instance_id, asked_at, left)

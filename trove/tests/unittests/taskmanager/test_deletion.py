@@ -13,6 +13,8 @@
 import datetime
 from unittest import mock
 
+from novaclient import exceptions as nova_exceptions
+
 from trove.cluster.models import DBCluster
 from trove.cluster.tasks import ClusterTasks
 from trove.common import exception
@@ -38,9 +40,9 @@ class DeletionTest(test_ownership.OwnershipTestBase):
             if row[0] in [made.id for made in self.made]])
         self.tasks = mock.Mock()
         self.tasks.delete_async.return_value = []
-        self.real_load = models.BuiltInstanceTasks.load
-        self.built = mock.Mock(return_value=self.tasks)
-        self.patch(models.BuiltInstanceTasks, 'load', self.built)
+        self.real_load = models.FreshInstanceTasks.load
+        self.patch(models.FreshInstanceTasks, 'load',
+                   mock.Mock(return_value=self.tasks))
 
     def _asked(self, kind, target_id, age):
         """The delete was asked ``age`` seconds ago."""
@@ -72,10 +74,14 @@ class DeletionTest(test_ownership.OwnershipTestBase):
         self.assertIsNone(self._fault(instance_id))
 
     def test_the_instance_of_a_tenant_is_loaded(self):
-        # The real load, which refuses the instance to another tenant.
+        # The real load, which refuses the instance to another tenant. The
+        # server is gone, which is no error here.
         instance_id, asked = self._deleting()
-        self.patch(models.BuiltInstanceTasks, 'load', self.real_load)
-        self.patch(inst_models, 'load_server', mock.Mock())
+        self.patch(models.FreshInstanceTasks, 'load', self.real_load)
+        nova = mock.Mock()
+        nova.servers.get.side_effect = nova_exceptions.NotFound(404)
+        self.patch(inst_models.clients, 'create_nova_client',
+                   mock.Mock(return_value=nova))
         self.patch(inst_models, 'load_simple_instance_addresses', mock.Mock())
         self.patch(inst_models.InstanceServiceStatus, 'find_by', mock.Mock(
             return_value=inst_models.InstanceServiceStatus(
@@ -85,20 +91,12 @@ class DeletionTest(test_ownership.OwnershipTestBase):
         self.patch(inst_models.datastore_models.Datastore, 'load',
                    mock.Mock())
         done = []
-        self.patch(models.BuiltInstanceTasks, 'delete_async',
+        self.patch(models.FreshInstanceTasks, 'delete_async',
                    lambda tasks, asked_at: done.append(
                        (tasks.id, tasks.context.project_id, asked_at)))
-        deletion.finish_all()
+        with self.assertNoLogs('trove', 'ERROR'):
+            deletion.finish_all()
         self.assertEqual([(instance_id, 't', asked)], done)
-
-    def test_an_instance_without_a_server_is_finished(self):
-        self._deleting()
-        self.built.side_effect = exception.UnprocessableEntity
-        fresh = mock.Mock(return_value=self.tasks)
-        self.patch(models.FreshInstanceTasks, 'load', fresh)
-        deletion.finish_all()
-        fresh.assert_called_once()
-        self.tasks.delete_async.assert_called_once()
 
     def test_what_is_not_an_unfinished_delete_is_left(self):
         self._deleting(age=5)

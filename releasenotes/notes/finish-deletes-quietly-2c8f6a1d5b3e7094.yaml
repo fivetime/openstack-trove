@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Finishing a delete whose compute server is gone no longer logs errors
+    about the missing server.
