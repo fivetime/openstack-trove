@@ -1013,7 +1013,7 @@ class FailoverTest(ClusterAppTestBase):
         # network, probed from the database container.
         self._answers(('SELECT pg_is_in_recovery', [(True,)]),
                       ('SELECT status', []),
-                      ('SELECT timeline_id', [(1,)]),
+                      ('SELECT greatest', [(1,)]),
                       ('SELECT pg_wal_lsn_diff', [(900,)]))
         container = self.app.docker_client.containers.get.return_value
         container.exec_run.side_effect = lambda command: (
@@ -1040,7 +1040,7 @@ class FailoverTest(ClusterAppTestBase):
         # Streaming: no probe.
         self._answers(('SELECT pg_is_in_recovery', [(True,)]),
                       ('SELECT status', [('streaming', '10.0.0.1', 1.0, 0)]),
-                      ('SELECT timeline_id', [(1,)]),
+                      ('SELECT greatest', [(1,)]),
                       ('SELECT pg_wal_lsn_diff', [(900,)]))
         container.exec_run.reset_mock()
         view = self.app.recovery_view()
@@ -1049,6 +1049,16 @@ class FailoverTest(ClusterAppTestBase):
         # takes writes.
         self.assertTrue(view['readable'])
         container.exec_run.assert_not_called()
+
+    def test_a_standby_is_on_the_timeline_it_receives(self):
+        # Its control file names the former timeline until the next
+        # restartpoint.
+        self._answers(('SELECT pg_is_in_recovery', [(True,)]),
+                      ('SELECT status', [('streaming', '10.0.0.1', 1.0, 0)]),
+                      ('SELECT timeline_id', [(1,)]),
+                      ('SELECT greatest', [(2,)]),
+                      ('SELECT pg_wal_lsn_diff', [(900,)]))
+        self.assertEqual(2, self.app.recovery_view()['timeline'])
 
     def test_a_probe_that_fails_says_nothing(self):
         container = self.app.docker_client.containers.get.return_value

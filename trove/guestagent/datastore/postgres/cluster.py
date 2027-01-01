@@ -110,6 +110,24 @@ RECEIVER_QUERY = (
 # Where the member stands in the cluster's history: its timeline, and
 # its position as a number of bytes.
 TIMELINE_QUERY = "SELECT timeline_id FROM pg_control_checkpoint()"
+# The control file of a standby says so only from its next restartpoint on
+# (checkpoint_timeout, 5 minutes): until then a standby that follows a new
+# primary looks like one left behind. The segment that holds the last byte
+# it received is named after the timeline that byte came on, at once, and
+# still is when the primary is gone. (pg_walfile_name does not run during
+# recovery.)
+STANDBY_TIMELINE_QUERY = (
+    "SELECT greatest("
+    "(SELECT timeline_id FROM pg_control_checkpoint()), "
+    "(SELECT max(('x' || left(name, 8))::bit(32)::int) "
+    "FROM pg_ls_waldir(), "
+    "(SELECT setting::bigint AS segment_size FROM pg_settings "
+    "WHERE name = 'wal_segment_size') AS wal, "
+    "(SELECT (pg_wal_lsn_diff(pg_last_wal_receive_lsn(), '0/0') - 1)"
+    "::bigint AS last_byte) AS received "
+    "WHERE name ~ '^[0-9A-F]{24}$' AND right(name, 16) = upper("
+    "lpad(to_hex(last_byte / 4294967296), 8, '0') || "
+    "lpad(to_hex(last_byte % 4294967296 / segment_size), 8, '0'))))")
 PRIMARY_LSN_QUERY = (
     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint")
 RECEIVE_LSN_QUERY = (
@@ -671,8 +689,8 @@ class PostgresqlClusterAppMixin(object):
                 now - self._confirmed_at <
                 self._cluster_conf().cluster_fence_grace)
 
-    def _timeline(self):
-        return int(self.adm.query(TIMELINE_QUERY)[0][0])
+    def _timeline(self, query=TIMELINE_QUERY):
+        return int(self.adm.query(query)[0][0])
 
     def _lsn(self, query):
         value = self.adm.query(query)[0][0]
@@ -766,7 +784,7 @@ class PostgresqlClusterAppMixin(object):
                 answer['receiver'] = receiver
                 answer['lsn'] = self._lsn(RECEIVE_LSN_QUERY)
                 answer['replay_lsn'] = self._lsn(REPLAY_LSN_QUERY)
-                answer['timeline'] = self._timeline()
+                answer['timeline'] = self._timeline(STANDBY_TIMELINE_QUERY)
                 answer['disconnected_for'] = (
                     now - self._detached_since
                     if self._detached_since is not None else None)
